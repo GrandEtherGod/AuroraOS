@@ -1,0 +1,923 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.model.AgentLifecycleState
+import com.example.model.AgentManifest
+import com.example.model.GeminiCognitionState
+import com.example.model.SelectionTargetType
+import com.example.model.WorldStructure
+import com.example.ui.components.CameraOrbitPreset
+import com.example.ui.components.GeminiTelemetryFeedSheet
+import com.example.ui.components.HudPanel
+import com.example.ui.components.SpatialWorldCanvas
+import com.example.ui.components.StatusPill
+import com.example.ui.components.lifecycleColor
+import com.example.ui.components.roleColor
+import com.example.ui.components.structureColor
+import com.example.ui.theme.BioEmerald
+import com.example.ui.theme.CyanSignal
+import com.example.ui.theme.GridLine
+import com.example.ui.theme.ObsidianElevated
+import com.example.ui.theme.ObsidianOverlay
+import com.example.ui.theme.ObsidianVoid
+import com.example.ui.theme.SolarAmber
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.ThermalCoral
+import com.example.ui.theme.VioletCouncil
+import com.example.viewmodel.AgentOsUiState
+
+@Composable
+fun WorldDeckScreen(
+    uiState: AgentOsUiState,
+    onSelect: (SelectionTargetType, String?) -> Unit,
+    onTogglePause: () -> Unit,
+    onCycleSpeed: () -> Unit,
+    onAskGemini: (String?) -> Unit,
+    onSaveSnapshot: () -> Unit,
+    onToggleLifecycle: (String, AgentLifecycleState) -> Unit,
+    onExitReplay: () -> Unit,
+    onRestoreReplay: () -> Unit,
+    onToggleKillSwitch: () -> Unit,
+    onDismissRefusal: () -> Unit,
+    onJumpToLedger: () -> Unit,
+    onSelectCognitionFilter: (String?) -> Unit,
+    onClearCognitionTraces: () -> Unit,
+    onSpeakText: (String) -> Unit,
+    claims: List<com.example.model.ClaimLedgerEntry>,
+    modifier: Modifier = Modifier
+) {
+    val world = uiState.displayedWorld
+    var showTelemetrySheet by remember { mutableStateOf(false) }
+    var autoOrbit by remember { mutableStateOf(true) }
+    var showLabels by remember { mutableStateOf(true) }
+    var cameraPreset by remember { mutableStateOf(CameraOrbitPreset.ISO) }
+    var cameraResetNonce by remember { mutableIntStateOf(0) }
+    val selectedAgent = if (uiState.selectionType == SelectionTargetType.AGENT) {
+        world.agents.firstOrNull { it.agentId == uiState.selectedId }
+    } else null
+    val selectedStructure = if (uiState.selectionType == SelectionTargetType.STRUCTURE) {
+        world.structures.firstOrNull { it.structureId == uiState.selectedId }
+    } else null
+
+    val thinkingCodename = (uiState.geminiState as? GeminiCognitionState.Thinking)?.agentCodename
+
+    Box(modifier = modifier.fillMaxSize()) {
+        // Full-bleed real-time 3D autonomous world visualizer
+        SpatialWorldCanvas(
+            world = world,
+            selectedType = uiState.selectionType,
+            selectedId = uiState.selectedId,
+            thinkingAgentCodename = thinkingCodename,
+            killSwitchActive = uiState.safety.killSwitchActive,
+            isReplaying = uiState.isReplaying,
+            onSelect = onSelect,
+            autoOrbit = autoOrbit,
+            showLabels = showLabels,
+            cameraPreset = cameraPreset,
+            cameraResetNonce = cameraResetNonce,
+            cognitionTraces = uiState.cognitionTraces,
+            cleanBuyerFace = uiState.isCleanBuyerFace,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // Top floating telemetry HUD
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            HudPanel(
+                backgroundColor = ObsidianOverlay,
+                borderColor = when {
+                    uiState.safety.killSwitchActive -> ThermalCoral
+                    uiState.isReplaying -> SolarAmber
+                    else -> GridLine
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = com.example.model.VocabularyFirewall.appBrandTitle(uiState.isCleanBuyerFace),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                            StatusPill(
+                                text = when {
+                                    uiState.safety.killSwitchActive -> "LOCKDOWN"
+                                    uiState.isReplaying -> "REPLAY"
+                                    uiState.isPaused -> "PAUSED"
+                                    else -> "LIVE"
+                                },
+                                accent = when {
+                                    uiState.safety.killSwitchActive -> ThermalCoral
+                                    uiState.isReplaying -> SolarAmber
+                                    uiState.isPaused -> TextMuted
+                                    else -> BioEmerald
+                                },
+                                showDot = true
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "TICK ${world.tick.toString().padStart(4, '0')} · ${world.agents.count { it.lifecycle == AgentLifecycleState.RUNNING }}/${world.agents.size} RUN · ${world.structures.size} BLD",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CompactStat("HLTH", "${world.metrics.healthIndex.toInt()}%", BioEmerald)
+                        CompactStat("ENRG", "${world.metrics.solarEnergy.toInt()}%", CyanSignal)
+                        CompactStat("ENTR", "${world.metrics.entropy.toInt()}%", if (world.metrics.entropy > 55f) ThermalCoral else SolarAmber)
+                    }
+                }
+            }
+
+            // Conserved Meridian Receipt Pill (Exact Integer Tenths)
+            val agentTenthsSum = world.agents.sumOf { it.meridianTenths }
+            val totalTenths = agentTenthsSum + world.meridian.poolTenths + world.meridian.escrowTenths + world.meridian.bodyEnergyTenths
+            val zeroAtFloor = world.agents.count { it.meridianTenths < com.example.model.MeridianState.FLOOR_TENTHS } == 0
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StatusPill(
+                    text = "TOTAL ${com.example.model.MeridianState.formatTenths(totalTenths)}",
+                    accent = if (totalTenths == com.example.model.MeridianState.TOTAL_CONSERVED_TENTHS) BioEmerald else ThermalCoral
+                )
+                StatusPill(
+                    text = "POOL ${com.example.model.MeridianState.formatTenths(world.meridian.poolTenths)}",
+                    accent = SolarAmber
+                )
+                StatusPill(
+                    text = "EFF ${"%.1f".format(world.meridian.efficiencyPercent)}%",
+                    accent = CyanSignal
+                )
+                StatusPill(
+                    text = if (zeroAtFloor) "FLOOR OK" else "FLOOR BREACH",
+                    accent = if (zeroAtFloor) BioEmerald else ThermalCoral
+                )
+                StatusPill(
+                    text = "GATE C5: SHUT",
+                    accent = ThermalCoral
+                )
+            }
+
+            if (!uiState.lastRefusalAlert.isNullOrBlank()) {
+                Surface(
+                    color = SolarAmber.copy(alpha = 0.18f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, SolarAmber.copy(alpha = 0.75f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = SolarAmber, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = uiState.lastRefusalAlert,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onDismissRefusal) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss refusal", tint = SolarAmber, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+
+            // Replay / Kill-switch / Gemini Feedback strip
+            if (uiState.isReplaying) {
+                Surface(
+                    color = SolarAmber.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, SolarAmber.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.History, contentDescription = null, tint = SolarAmber, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = uiState.replaySnapshotLabel ?: "Snapshot Replay",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SolarAmber,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(
+                            onClick = onRestoreReplay,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = SolarAmber,
+                                contentColor = ObsidianVoid
+                            ),
+                            modifier = Modifier.testTag("restore_replay_button")
+                        ) {
+                            Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Restore", style = MaterialTheme.typography.labelMedium)
+                        }
+                        IconButton(onClick = onExitReplay) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Exit replay", tint = SolarAmber, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            } else if (uiState.safety.killSwitchActive) {
+                Surface(
+                    color = ThermalCoral.copy(alpha = 0.18f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ThermalCoral.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = ThermalCoral, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Emergency Kill-Switch engaged",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ThermalCoral,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = onToggleKillSwitch,
+                            border = BorderStroke(1.dp, ThermalCoral),
+                            modifier = Modifier.testTag("release_kill_switch_banner")
+                        ) {
+                            Text("Reset", color = ThermalCoral, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            } else if (uiState.geminiState is GeminiCognitionState.Error) {
+                Surface(
+                    color = ThermalCoral.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ThermalCoral.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = ThermalCoral, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = uiState.geminiState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ThermalCoral,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else if (uiState.geminiState is GeminiCognitionState.Thinking) {
+                val thinking = uiState.geminiState
+                Surface(
+                    color = VioletCouncil.copy(alpha = 0.20f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, VioletCouncil.copy(alpha = 0.72f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showTelemetrySheet = true }
+                        .testTag("live_gemini_streaming_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = VioletCouncil,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${thinking.agentCodename} · ${thinking.phaseLabel}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${thinking.activeModel} · ${thinking.streamedChars}B streamed · Tap to watch live",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VioletCouncil,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            } else if (uiState.geminiState is GeminiCognitionState.LastSuccess) {
+                Surface(
+                    color = VioletCouncil.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, VioletCouncil.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showTelemetrySheet = true }
+                        .testTag("live_gemini_last_success_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = VioletCouncil, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "${uiState.geminiState.agentCodename}: ${uiState.geminiState.summary} (${uiState.geminiState.modelUsed}) · Tap for trace",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // Bottom control bar + collapsible entity inspector
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AnimatedVisibility(
+                visible = selectedAgent != null || selectedStructure != null,
+                enter = slideInVertically { it / 2 } + fadeIn(),
+                exit = slideOutVertically { it / 2 } + fadeOut()
+            ) {
+                if (selectedAgent != null) {
+                    val roleReadings = if (!uiState.isCleanBuyerFace) {
+                        com.example.sovereignty.MarionBridgeEngine.readingsForAgent(selectedAgent, world, claims)
+                    } else emptyList()
+                    AgentInspectorCard(
+                        agent = selectedAgent,
+                        isThinking = thinkingCodename == selectedAgent.codename,
+                        cleanBuyerFace = uiState.isCleanBuyerFace,
+                        roleReadings = roleReadings,
+                        onClose = { onSelect(SelectionTargetType.NONE, null) },
+                        onAskGemini = { onAskGemini(selectedAgent.agentId) },
+                        onVerifyProof = onJumpToLedger,
+                        onToggleHibernate = {
+                            val next = if (selectedAgent.lifecycle == AgentLifecycleState.RUNNING) {
+                                AgentLifecycleState.HIBERNATING
+                            } else {
+                                AgentLifecycleState.RUNNING
+                            }
+                            onToggleLifecycle(selectedAgent.agentId, next)
+                        }
+                    )
+                } else if (selectedStructure != null) {
+                    StructureInspectorCard(
+                        structure = selectedStructure,
+                        ownerName = world.agents.firstOrNull { it.agentId == selectedStructure.ownerAgentId }?.codename
+                            ?: selectedStructure.ownerAgentId,
+                        onClose = { onSelect(SelectionTargetType.NONE, null) }
+                    )
+                }
+            }
+
+            // Interactive 3D Camera Orbit Preset Selector Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CameraOrbitPreset.entries.forEach { preset ->
+                    val active = cameraPreset == preset
+                    Surface(
+                        color = if (active) CyanSignal.copy(alpha = 0.24f) else ObsidianOverlay,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (active) CyanSignal else GridLine.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable {
+                                cameraPreset = preset
+                                cameraResetNonce++
+                            }
+                            .testTag("camera_preset_${preset.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (active) CyanSignal else TextMuted,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                Surface(
+                    color = ObsidianOverlay,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, GridLine.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable {
+                            cameraPreset = CameraOrbitPreset.ISO
+                            cameraResetNonce++
+                        }
+                        .testTag("camera_reset_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Reset 3D camera", tint = TextPrimary, modifier = Modifier.size(13.dp))
+                        Text("RESET", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+                    }
+                }
+            }
+
+            // Live Autonomy Interaction Ticker (latest IPC / world mutation)
+            val latestMsg = world.recentMessages.firstOrNull()
+            val latestMut = world.recentMutations.firstOrNull()
+            if (latestMsg != null || latestMut != null) {
+                Surface(
+                    color = ObsidianOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CyanSignal.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth().testTag("live_autonomy_ticker")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StatusPill(
+                            text = if (latestMsg?.sourceIsGemini == true) "AI IPC" else "LIVE",
+                            accent = if (latestMsg?.sourceIsGemini == true) VioletCouncil else BioEmerald,
+                            showDot = true
+                        )
+                        val tickerText = if (latestMsg != null) {
+                            "${latestMsg.senderCodename} [${latestMsg.intent.label}]: ${latestMsg.payload}"
+                        } else {
+                            "${latestMut!!.mutationType.label} @(${latestMut.targetGx},${latestMut.targetGz}): ${latestMut.note}"
+                        }
+                        Text(
+                            text = com.example.model.VocabularyFirewall.sanitizeForBuyerFace(tickerText, uiState.isCleanBuyerFace),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary.copy(alpha = 0.90f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // Floating compact control dock
+            HudPanel(
+                backgroundColor = ObsidianOverlay,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(
+                        onClick = onTogglePause,
+                        modifier = Modifier.testTag("toggle_pause_button")
+                    ) {
+                        Icon(
+                            imageVector = if (uiState.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                            contentDescription = if (uiState.isPaused) "Resume simulation" else "Pause simulation",
+                            tint = CyanSignal
+                        )
+                    }
+
+                    FilledTonalButton(
+                        onClick = onCycleSpeed,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = ObsidianElevated,
+                            contentColor = TextPrimary
+                        ),
+                        modifier = Modifier.testTag("cycle_speed_button")
+                    ) {
+                        Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("${uiState.speedMultiplier}x", style = MaterialTheme.typography.labelMedium)
+                    }
+
+                    Button(
+                        onClick = { onAskGemini(selectedAgent?.agentId) },
+                        enabled = uiState.geminiState !is GeminiCognitionState.Thinking && !uiState.safety.killSwitchActive && !uiState.isReplaying,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VioletCouncil,
+                            contentColor = ObsidianVoid
+                        ),
+                        modifier = Modifier.testTag("ask_gemini_button")
+                    ) {
+                        if (uiState.geminiState is GeminiCognitionState.Thinking) {
+                            CircularProgressIndicator(
+                                color = ObsidianVoid,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Thinking", style = MaterialTheme.typography.labelMedium)
+                        } else {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Gemini Step", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    FilledTonalButton(
+                        onClick = { showTelemetrySheet = true },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = VioletCouncil.copy(alpha = if (uiState.geminiState is GeminiCognitionState.Thinking) 0.30f else 0.16f),
+                            contentColor = VioletCouncil
+                        ),
+                        modifier = Modifier.testTag("open_telemetry_feed_button")
+                    ) {
+                        Icon(Icons.Rounded.Psychology, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Feed (${uiState.cognitionTraces.size})",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { autoOrbit = !autoOrbit },
+                        modifier = Modifier.testTag("toggle_auto_orbit_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Autorenew,
+                            contentDescription = if (autoOrbit) "Pause 3D auto-orbit" else "Resume 3D auto-orbit",
+                            tint = if (autoOrbit) CyanSignal else TextMuted
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { showLabels = !showLabels },
+                        modifier = Modifier.testTag("toggle_3d_labels_button")
+                    ) {
+                        Icon(
+                            imageVector = if (showLabels) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                            contentDescription = if (showLabels) "Hide 3D labels" else "Show 3D labels",
+                            tint = if (showLabels) BioEmerald else TextMuted
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onSaveSnapshot,
+                        modifier = Modifier.testTag("quick_save_snapshot_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.BookmarkAdd,
+                            contentDescription = "Save Room snapshot",
+                            tint = BioEmerald
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onToggleKillSwitch,
+                        modifier = Modifier.testTag("world_kill_switch_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PowerSettingsNew,
+                            contentDescription = "Toggle emergency kill-switch",
+                            tint = if (uiState.safety.killSwitchActive) ThermalCoral else TextMuted
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showTelemetrySheet) {
+            GeminiTelemetryFeedSheet(
+                traces = uiState.cognitionTraces,
+                geminiState = uiState.geminiState,
+                agents = world.agents,
+                selectedAgentFilter = uiState.selectedCognitionAgentFilter,
+                cleanBuyerFace = uiState.isCleanBuyerFace,
+                killSwitchActive = uiState.safety.killSwitchActive,
+                isReplaying = uiState.isReplaying,
+                onSelectFilter = onSelectCognitionFilter,
+                onClearTraces = onClearCognitionTraces,
+                onTriggerGemini = onAskGemini,
+                onSpeakText = onSpeakText,
+                onDismiss = { showTelemetrySheet = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactStat(label: String, value: String, accent: Color) {
+    Column(horizontalAlignment = Alignment.End) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextMuted
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = accent
+        )
+    }
+}
+
+@Composable
+private fun AgentInspectorCard(
+    agent: AgentManifest,
+    isThinking: Boolean,
+    cleanBuyerFace: Boolean,
+    roleReadings: List<String>,
+    onClose: () -> Unit,
+    onAskGemini: () -> Unit,
+    onVerifyProof: () -> Unit,
+    onToggleHibernate: () -> Unit
+) {
+    val accent = roleColor(agent.role)
+    val budgetFrac = (agent.tokensUsed.toFloat() / agent.tokenBudget.coerceAtLeast(1)).coerceIn(0f, 1f)
+
+    HudPanel(
+        backgroundColor = ObsidianOverlay,
+        borderColor = if (isThinking) VioletCouncil else accent,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = agent.codename,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        StatusPill(text = agent.role.shortCode, accent = accent)
+                        StatusPill(text = "G${agent.genome.generation}", accent = CyanSignal)
+                        if (agent.refusingChanneling) {
+                            StatusPill(text = "REFUSE <25", accent = ThermalCoral)
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = agent.currentTask,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close inspector", tint = TextMuted, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = agent.workingMemory,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextPrimary.copy(alpha = 0.88f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (roleReadings.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = roleReadings.first(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VioletCouncil,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${com.example.model.VocabularyFirewall.agentBalancePrefix(cleanBuyerFace)} ${com.example.model.MeridianState.formatTenths(agent.meridianTenths)}u · FIT ${agent.genome.attestedFitness} · ${agent.lifecycle.label}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SolarAmber
+                )
+                Text(
+                    text = "TOK ${agent.tokensUsed}/${agent.tokenBudget}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CyanSignal
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            LinearProgressIndicator(
+                progress = { budgetFrac },
+                color = accent,
+                trackColor = ObsidianElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+            )
+
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = onToggleHibernate,
+                    border = BorderStroke(1.dp, GridLine),
+                    modifier = Modifier.weight(1f).testTag("inspector_hibernate_button")
+                ) {
+                    Text(
+                        text = if (agent.lifecycle == AgentLifecycleState.RUNNING) "Hibernate" else "Resume",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextPrimary
+                    )
+                }
+                OutlinedButton(
+                    onClick = onVerifyProof,
+                    border = BorderStroke(1.dp, BioEmerald.copy(alpha = 0.65f)),
+                    modifier = Modifier.weight(1f).testTag("inspector_verify_proof_button")
+                ) {
+                    Text("Proof", style = MaterialTheme.typography.labelSmall, color = BioEmerald)
+                }
+                FilledTonalButton(
+                    onClick = onAskGemini,
+                    enabled = !isThinking && agent.lifecycle == AgentLifecycleState.RUNNING,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = VioletCouncil.copy(alpha = 0.2f),
+                        contentColor = VioletCouncil
+                    ),
+                    modifier = Modifier.weight(1f).testTag("inspector_gemini_button")
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("AI", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StructureInspectorCard(
+    structure: WorldStructure,
+    ownerName: String,
+    onClose: () -> Unit
+) {
+    val accent = structureColor(structure.type)
+    HudPanel(
+        backgroundColor = ObsidianOverlay,
+        borderColor = accent,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = structure.type.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        StatusPill(text = "LVL ${structure.level}", accent = accent)
+                        StatusPill(text = "v${structure.version}", accent = TextMuted)
+                    }
+                    Text(
+                        text = "Cell (${structure.gx}, ${structure.gz}) · Owner $ownerName",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close structure inspector", tint = TextMuted, modifier = Modifier.size(18.dp))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Integrity ${structure.integrity.toInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (structure.integrity > 65f) BioEmerald else SolarAmber
+                )
+                Text(
+                    text = "Impact ${structure.type.energyDelta}E / ${structure.type.biomassDelta}B",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CyanSignal
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            LinearProgressIndicator(
+                progress = { (structure.integrity / 100f).coerceIn(0f, 1f) },
+                color = accent,
+                trackColor = ObsidianElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp))
+            )
+        }
+    }
+}

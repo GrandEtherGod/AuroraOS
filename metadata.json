@@ -1,0 +1,6 @@
+{
+  "name": "AgentOS",
+  "description": "Interactive 3D multi-agent operating system sandbox, living ecosystem simulator, Room time-travel snapshot studio, and architecture blueprint explorer with optional Gemini agent cognition.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
