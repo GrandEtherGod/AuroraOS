@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/agentos_icon_fg_1798064381981"
+        android:drawable="@drawable/aquarius_icon_fg_1798778478365"
         android:gravity="center" />
 </layer-list>

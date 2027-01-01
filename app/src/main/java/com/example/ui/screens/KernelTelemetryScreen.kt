@@ -87,10 +87,10 @@ fun KernelTelemetryScreen(
     val world = uiState.displayedWorld
     var feedFilter by remember { mutableIntStateOf(0) } // 0=IPC, 1=Mutations
 
+    val p = com.example.ui.theme.AgentOsTheme.palette
     LazyColumn(
         modifier = modifier
-            .fillMaxSize()
-            .background(ObsidianVoid),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -99,7 +99,7 @@ fun KernelTelemetryScreen(
                 Text(
                     text = "Kernel & Telemetry",
                     style = MaterialTheme.typography.headlineSmall,
-                    color = TextPrimary
+                    color = p.textPrimary
                 )
                 Text(
                     text = "L1 Scheduler · L2 Spatial IPC · L5 Safety Guardrails",

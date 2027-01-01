@@ -1,0 +1,291 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Per-user AgentOS preferences and last cloud sync marker, strictly isolated by userId without storing PII.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID owning this profile."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional non-PII operator label (0-100 chars)."
+        },
+        "cleanBuyerFace": {
+          "type": "boolean",
+          "description": "Whether Clean Enterprise Buyer Face firewall mode is active."
+        },
+        "observerOnlyMode": {
+          "type": "boolean",
+          "description": "Whether Ruling C10 Observer-Only mode is active."
+        },
+        "lastSyncedTick": {
+          "type": "integer",
+          "description": "Highest simulation tick synced to Firestore."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "cleanBuyerFace",
+        "observerOnlyMode",
+        "lastSyncedTick",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudWorldSnapshot": {
+      "title": "CloudWorldSnapshot",
+      "description": "Serialized AgentOS world checkpoint synced under the owning user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "label": {
+          "type": "string",
+          "description": "Human-readable checkpoint label (1-120 chars)."
+        },
+        "tick": {
+          "type": "integer",
+          "description": "Simulation tick at capture time."
+        },
+        "healthIndex": {
+          "type": "number",
+          "description": "Normalized ecosystem health index in [0.0, 1.0]."
+        },
+        "agentCount": {
+          "type": "integer",
+          "description": "Active agent count at snapshot time."
+        },
+        "structureCount": {
+          "type": "integer",
+          "description": "Constructed world structure count."
+        },
+        "autoCheckpoint": {
+          "type": "boolean",
+          "description": "True if created automatically by periodic checkpointing."
+        },
+        "serializedWorldJson": {
+          "type": "string",
+          "description": "Encoded WorldState JSON payload (<= 900000 chars)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "label",
+        "tick",
+        "healthIndex",
+        "agentCount",
+        "structureCount",
+        "autoCheckpoint",
+        "serializedWorldJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudClaimEntry": {
+      "title": "CloudClaimEntry",
+      "description": "Immutable append-only SHA-256 hash-chained claims ledger entry owned by a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "entryIndex": {
+          "type": "integer",
+          "description": "Monotonic 0-based ledger chain index."
+        },
+        "tick": {
+          "type": "integer",
+          "description": "Simulation tick when claim was sealed."
+        },
+        "claimType": {
+          "type": "string",
+          "description": "ClaimType enum name."
+        },
+        "actorId": {
+          "type": "string",
+          "description": "Agent or governance actor ID."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Ledger claim summary."
+        },
+        "ruleCited": {
+          "type": "string",
+          "description": "Constitutional rule citation."
+        },
+        "outcome": {
+          "type": "string",
+          "description": "Claim resolution outcome."
+        },
+        "prevHash": {
+          "type": "string",
+          "description": "SHA-256 hex digest of previous claim entry."
+        },
+        "entryHash": {
+          "type": "string",
+          "description": "SHA-256 hex digest of this entry."
+        },
+        "claimLabel": {
+          "type": "string",
+          "description": "ClaimLabel enum name."
+        },
+        "recordedAtMs": {
+          "type": "integer",
+          "description": "Client recording timestamp in epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "entryIndex",
+        "tick",
+        "claimType",
+        "actorId",
+        "summary",
+        "ruleCited",
+        "outcome",
+        "prevHash",
+        "entryHash",
+        "claimLabel",
+        "recordedAtMs",
+        "createdAt"
+      ]
+    },
+    "CloudChronicleEntry": {
+      "title": "CloudChronicleEntry",
+      "description": "Immutable sealed bridge chronicle entry pairing Chronicler narrative and Oracle interrupt.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "tickStart": {
+          "type": "integer",
+          "description": "Starting tick covered by chronicle."
+        },
+        "tickEnd": {
+          "type": "integer",
+          "description": "Ending tick covered by chronicle."
+        },
+        "ledgerHeadHash": {
+          "type": "string",
+          "description": "SHA-256 ledger head hash at sealing."
+        },
+        "chroniclerText": {
+          "type": "string",
+          "description": "Chronicler narrative text."
+        },
+        "oracleInterruptText": {
+          "type": "string",
+          "description": "Oracle interrupt audit commentary."
+        },
+        "discrepanciesNoted": {
+          "type": "integer",
+          "description": "Count of discrepancies noted."
+        },
+        "residualsNoted": {
+          "type": "integer",
+          "description": "Count of residuals noted."
+        },
+        "refusalsNoted": {
+          "type": "integer",
+          "description": "Count of C10 refusals noted."
+        },
+        "sourceIsGemini": {
+          "type": "boolean",
+          "description": "True if generated via Firebase AI Logic Gemini model."
+        },
+        "modelUsed": {
+          "type": "string",
+          "description": "Optional Gemini model identifier when sourceIsGemini is true."
+        },
+        "claimLabel": {
+          "type": "string",
+          "description": "ClaimLabel enum name."
+        },
+        "recordedAtMs": {
+          "type": "integer",
+          "description": "Client recording timestamp in epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "tickStart",
+        "tickEnd",
+        "ledgerHeadHash",
+        "chroniclerText",
+        "oracleInterruptText",
+        "discrepanciesNoted",
+        "residualsNoted",
+        "refusalsNoted",
+        "sourceIsGemini",
+        "claimLabel",
+        "recordedAtMs",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "UserProfile"
+      },
+      "description": "Private per-user AgentOS preferences and sync cursor."
+    },
+    "/users/{userId}/snapshots/{snapshotId}": {
+      "schema": {
+        "$ref": "CloudWorldSnapshot"
+      },
+      "description": "User-owned cloud world snapshots for cross-device backup and replay."
+    },
+    "/users/{userId}/claims/{claimId}": {
+      "schema": {
+        "$ref": "CloudClaimEntry"
+      },
+      "description": "User-owned append-only SHA-256 hash-chained claims ledger entries."
+    },
+    "/users/{userId}/chronicles/{chronicleId}": {
+      "schema": {
+        "$ref": "CloudChronicleEntry"
+      },
+      "description": "User-owned immutable sealed bridge chronicle entries."
+    }
+  }
+}

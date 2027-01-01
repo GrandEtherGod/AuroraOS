@@ -84,10 +84,10 @@ fun BlueprintExplorerScreen(
 
     val activeSectionKey = sections[activeTab]
 
+    val p = com.example.ui.theme.AgentOsTheme.palette
     LazyColumn(
         modifier = modifier
-            .fillMaxSize()
-            .background(ObsidianVoid),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -96,12 +96,12 @@ fun BlueprintExplorerScreen(
                 Text(
                     text = VocabularyFirewall.blueprintScreenTitle(clean),
                     style = MaterialTheme.typography.headlineSmall,
-                    color = TextPrimary
+                    color = p.textPrimary
                 )
                 Text(
                     text = VocabularyFirewall.blueprintScreenSubtitle(clean),
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (clean) CyanSignal else VioletCouncil
+                    color = if (clean) p.primary else p.auroraAccent
                 )
             }
         }

@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -41,14 +43,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,7 +88,9 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.ThermalCoral
 import com.example.ui.theme.VioletCouncil
+import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -128,6 +135,55 @@ fun MeridianEconomyDashboard(
         label = "flow"
     )
 
+    // Rolling >300u power redistribution spike detector + particle burst driver
+    val burstScope = rememberCoroutineScope()
+    val burstProgress = remember { Animatable(0f) }
+    var burstEpoch by remember { mutableIntStateOf(0) }
+    var lastPoolTenths by remember { mutableIntStateOf(meridian.poolTenths) }
+    var lastEscrowTenths by remember { mutableIntStateOf(meridian.escrowTenths) }
+    var lastHeatTenths by remember { mutableIntStateOf(meridian.heatDissipatedTenths) }
+    var simulatedSpikeBonus by remember { mutableFloatStateOf(0f) }
+    var rollingFluxUnits by remember { mutableFloatStateOf(0f) }
+
+    val baseFluxUnits = (recentTransfers * 18.5f) + (meridian.heatDissipatedTenths / 10f) * 0.45f
+    val totalFluxUnits = (baseFluxUnits + rollingFluxUnits + simulatedSpikeBonus).coerceAtLeast(0f)
+    val isSpikeActive = totalFluxUnits > 300f || burstProgress.value > 0.01f
+
+    LaunchedEffect(meridian.poolTenths, meridian.escrowTenths, meridian.heatDissipatedTenths) {
+        val deltaUnits = (
+            abs(meridian.poolTenths - lastPoolTenths) +
+                abs(meridian.escrowTenths - lastEscrowTenths) +
+                abs(meridian.heatDissipatedTenths - lastHeatTenths)
+            ) / 10f
+        lastPoolTenths = meridian.poolTenths
+        lastEscrowTenths = meridian.escrowTenths
+        lastHeatTenths = meridian.heatDissipatedTenths
+        if (deltaUnits > 0f) {
+            rollingFluxUnits = (rollingFluxUnits * 0.72f + deltaUnits).coerceAtMost(600f)
+            if (baseFluxUnits + rollingFluxUnits + simulatedSpikeBonus > 300f) {
+                burstEpoch++
+                burstProgress.snapTo(0f)
+                burstProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 1250, easing = FastOutSlowInEasing)
+                )
+            }
+        }
+    }
+
+    fun triggerParticleBurstTest() {
+        simulatedSpikeBonus = 342f
+        burstEpoch++
+        burstScope.launch {
+            burstProgress.snapTo(0f)
+            burstProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 1350, easing = FastOutSlowInEasing)
+            )
+            simulatedSpikeBonus = 0f
+        }
+    }
+
     var selectedReallocTab by remember { mutableIntStateOf(0) } // 0 = Pool->Agent, 1 = Peer, 2 = Escrow
     var selectedTargetAgentId by remember(world.agents.size) {
         mutableStateOf(
@@ -143,10 +199,11 @@ fun MeridianEconomyDashboard(
     }
     var peerAmountUnits by remember { mutableFloatStateOf(10f) }
 
+    val p = com.example.ui.theme.AgentOsTheme.palette
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // 1) Conserved 1,460.0u Topology & Exact Reconciliation Panel
         HudPanel(
-            borderColor = if (zeroResidual) BioEmerald.copy(alpha = 0.72f) else ThermalCoral,
+            borderColor = if (zeroResidual) p.secondary.copy(alpha = 0.68f) else p.error,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("meridian_economy_dashboard")
@@ -176,25 +233,75 @@ fun MeridianEconomyDashboard(
                     )
                 }
 
-                // Animated 5-Node Hub-and-Spoke Energy Topology Canvas with Glowing Transfer Vectors
+                // Animated 5-Node Hub-and-Spoke Energy Topology Canvas with Glowing Transfer Vectors & >300u Particle Bursts
                 MeridianTopologyCanvas(
                     nodes = meridian.nodes,
                     efficiencyPercent = meridian.efficiencyPercent,
                     poolTenths = meridian.poolTenths,
                     flow = flow,
+                    burstProgress = burstProgress.value,
+                    burstEpoch = burstEpoch,
+                    isSpikeActive = isSpikeActive,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(188.dp)
                 )
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AllocationLegend("OUTBOUND", "→ Node", BioEmerald)
-                    AllocationLegend("HEAT RETURN", "→ Commons", SolarAmber)
-                    AllocationLegend("BALANCE RING", "Cross-Node", CyanSignal)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AllocationLegend("OUTBOUND", "→ Node", BioEmerald)
+                        AllocationLegend("HEAT RETURN", "→ Commons", SolarAmber)
+                        AllocationLegend("BALANCE RING", "Cross-Node", CyanSignal)
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        color = if (isSpikeActive) ThermalCoral.copy(alpha = 0.22f) else SolarAmber.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSpikeActive) ThermalCoral else SolarAmber.copy(alpha = 0.65f)
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { triggerParticleBurstTest() }
+                            .testTag("meridian_spike_burst_test_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = "Trigger 300 unit power spike particle burst test",
+                                tint = if (isSpikeActive) ThermalCoral else SolarAmber,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (isSpikeActive) {
+                                    "BURST ${"%.0f".format(totalFluxUnits.coerceAtLeast(301f))}u"
+                                } else {
+                                    "FLUX ${"%.0f".format(totalFluxUnits)}u · TEST"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = if (isSpikeActive) ThermalCoral else SolarAmber
+                            )
+                        }
+                    }
                 }
 
                 // Segmented Exact Conservation Bar (1,460.0u = 14,600 tenths)
@@ -270,9 +377,15 @@ fun MeridianEconomyDashboard(
             }
         }
 
+        // 1b) Interactive Historical Hourly Sparkline Card across the 5 Meridian Nodes
+        MeridianSparklineCard(
+            world = world,
+            claims = claims
+        )
+
         // 2) Interactive Power Reallocation Controls (C10-Aware)
         HudPanel(
-            borderColor = if (observerOnlyMode) SolarAmber.copy(alpha = 0.55f) else CyanSignal.copy(alpha = 0.65f),
+            borderColor = if (observerOnlyMode) p.tertiary.copy(alpha = 0.56f) else p.primary.copy(alpha = 0.64f),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("meridian_reallocation_console")
@@ -592,6 +705,9 @@ private fun MeridianTopologyCanvas(
     efficiencyPercent: Float,
     poolTenths: Int,
     flow: Float,
+    burstProgress: Float,
+    burstEpoch: Int,
+    isSpikeActive: Boolean,
     modifier: Modifier = Modifier
 ) {
     val labelPaint = remember {
@@ -603,11 +719,20 @@ private fun MeridianTopologyCanvas(
         }
     }
 
+    val burstActive = burstProgress > 0.005f && burstProgress < 0.995f
+    val burstFade = (1f - burstProgress).coerceIn(0f, 1f)
+    val glowBoost = if (burstActive) 1f + burstFade * 1.45f else if (isSpikeActive) 1.35f else 1f
+
+    val p = com.example.ui.theme.AgentOsTheme.palette
     Canvas(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(ObsidianVoid.copy(alpha = 0.85f))
-            .border(1.dp, GridLine.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.voidDeep.copy(alpha = 0.82f))
+            .border(
+                width = if (burstActive) 1.5.dp else 1.dp,
+                color = if (burstActive) p.tertiary.copy(alpha = 0.35f + burstFade * 0.55f) else p.gridLine.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(14.dp)
+            )
     ) {
         val cx = size.width * 0.5f
         val cy = size.height * 0.5f
@@ -630,6 +755,67 @@ private fun MeridianTopologyCanvas(
             node to Offset(cx + (cos(angle) * rx).toFloat(), cy + (sin(angle) * ry).toFloat())
         }
 
+        fun quadPoint(p0: Offset, ctrl: Offset, p2: Offset, t: Float): Offset {
+            val inv = 1f - t
+            return Offset(
+                inv * inv * p0.x + 2f * inv * t * ctrl.x + t * t * p2.x,
+                inv * inv * p0.y + 2f * inv * t * ctrl.y + t * t * p2.y
+            )
+        }
+
+        fun drawVectorParticleBurst(
+            p0: Offset,
+            ctrl: Offset,
+            p2: Offset,
+            primaryColor: Color,
+            secondaryColor: Color,
+            seed: Int
+        ) {
+            if (!burstActive) return
+            // Two staggered burst clusters traveling along the vector curve
+            val anchors = listOf(0.28f + burstProgress * 0.34f, 0.52f + burstProgress * 0.36f)
+            anchors.forEachIndexed { aIdx, tRaw ->
+                val t = tRaw.coerceIn(0.08f, 0.94f)
+                val origin = quadPoint(p0, ctrl, p2, t)
+                // Expanding shockwave halo at burst origin
+                val shockR = 6f + burstProgress * 26f
+                drawCircle(
+                    color = primaryColor.copy(alpha = burstFade * 0.52f),
+                    radius = shockR,
+                    center = origin,
+                    style = Stroke(width = 2.0f * burstFade + 0.6f)
+                )
+                // Radial spark/ember particles with velocity streaks
+                val sparkCount = 9
+                for (s in 0 until sparkCount) {
+                    val phaseSeed = seed * 31 + aIdx * 17 + s * 13 + burstEpoch * 7
+                    val angle = ((phaseSeed % 360) * PI / 180.0).toFloat()
+                    val speed = 14f + (abs(phaseSeed * 19) % 28).toFloat()
+                    val dist = speed * burstProgress * (0.65f + (s % 3) * 0.22f)
+                    val tailDist = (dist - 8f * burstFade).coerceAtLeast(0f)
+                    val head = Offset(origin.x + cos(angle) * dist, origin.y + sin(angle) * dist)
+                    val tail = Offset(origin.x + cos(angle) * tailDist, origin.y + sin(angle) * tailDist)
+                    val sparkCol = when {
+                        s % 3 == 0 -> Color.White
+                        s % 2 == 0 -> primaryColor
+                        else -> secondaryColor
+                    }
+                    drawLine(
+                        color = sparkCol.copy(alpha = burstFade * 0.85f),
+                        start = tail,
+                        end = head,
+                        strokeWidth = 2.4f * burstFade + 0.7f,
+                        cap = StrokeCap.Round
+                    )
+                    drawCircle(
+                        color = sparkCol.copy(alpha = burstFade * 0.95f),
+                        radius = (3.4f - (s % 2) * 0.8f) * burstFade + 0.8f,
+                        center = head
+                    )
+                }
+            }
+        }
+
         // Cross-node outer balance transfer vectors (animated glowing cyan arcs around perimeter)
         for (idx in positions.indices) {
             val (_, pA) = positions[idx]
@@ -639,23 +825,27 @@ private fun MeridianTopologyCanvas(
                 moveTo(pA.x, pA.y)
                 quadraticTo(ctrl.x, ctrl.y, pB.x, pB.y)
             }
-            // Soft outer glow beam
-            drawPath(ringArc, color = CyanSignal.copy(alpha = 0.14f), style = Stroke(width = 7f, cap = StrokeCap.Round))
+            // Soft outer glow beam (intensifies on >300u spike)
             drawPath(
                 ringArc,
-                color = CyanSignal.copy(alpha = 0.45f),
+                color = CyanSignal.copy(alpha = (0.14f * glowBoost).coerceAtMost(0.45f)),
+                style = Stroke(width = 7f * (if (burstActive) 1.4f else 1f), cap = StrokeCap.Round)
+            )
+            drawPath(
+                ringArc,
+                color = CyanSignal.copy(alpha = (0.45f * glowBoost).coerceAtMost(0.95f)),
                 style = Stroke(width = 1.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), -flow * 32f))
             )
             // Glowing cross-node balance spark + comet tail
             val tRing = (flow + idx * 0.25f) % 1f
             for (tail in 0..3) {
                 val tt = ((tRing - tail * 0.035f) + 1f) % 1f
-                val inv = 1f - tt
-                val px = inv * inv * pA.x + 2f * inv * tt * ctrl.x + tt * tt * pB.x
-                val py = inv * inv * pA.y + 2f * inv * tt * ctrl.y + tt * tt * pB.y
+                val pt = quadPoint(pA, ctrl, pB, tt)
                 val alpha = (1f - tail * 0.24f) * 0.85f
-                drawCircle(color = CyanSignal.copy(alpha = alpha), radius = 4.2f - tail * 0.7f, center = Offset(px, py))
+                drawCircle(color = CyanSignal.copy(alpha = alpha), radius = 4.2f - tail * 0.7f, center = pt)
             }
+            // Particle burst on cross-node ring when flux > 300u
+            drawVectorParticleBurst(pA, ctrl, pB, CyanSignal, VioletCouncil, seed = 100 + idx)
         }
 
         // Hub-and-Spoke Glowing Energy Transfer Vectors (Commons <-> Each Node)
@@ -678,36 +868,44 @@ private fun MeridianTopologyCanvas(
                 moveTo(pt.x, pt.y); quadraticTo(retCtrl.x, retCtrl.y, cx, cy)
             }
 
-            // Soft additive vector glow halos
-            drawPath(outPath, color = BioEmerald.copy(alpha = 0.16f), style = Stroke(width = 8f, cap = StrokeCap.Round))
-            drawPath(retPath, color = SolarAmber.copy(alpha = 0.14f), style = Stroke(width = 7f, cap = StrokeCap.Round))
+            // Soft additive vector glow halos (intensifies during >300u spike burst)
+            drawPath(
+                outPath,
+                color = BioEmerald.copy(alpha = (0.16f * glowBoost).coerceAtMost(0.48f)),
+                style = Stroke(width = 8f * (if (burstActive) 1.55f else 1f), cap = StrokeCap.Round)
+            )
+            drawPath(
+                retPath,
+                color = SolarAmber.copy(alpha = (0.14f * glowBoost).coerceAtMost(0.46f)),
+                style = Stroke(width = 7f * (if (burstActive) 1.55f else 1f), cap = StrokeCap.Round)
+            )
 
             // Dashed directional vector rails
-            drawPath(outPath, color = BioEmerald.copy(alpha = 0.65f), style = Stroke(width = 1.9f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 6f), -flow * 36f)))
-            drawPath(retPath, color = SolarAmber.copy(alpha = 0.60f), style = Stroke(width = 1.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 7f), -flow * 32f)))
+            drawPath(outPath, color = BioEmerald.copy(alpha = (0.65f * glowBoost).coerceAtMost(1f)), style = Stroke(width = 1.9f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 6f), -flow * 36f)))
+            drawPath(retPath, color = SolarAmber.copy(alpha = (0.60f * glowBoost).coerceAtMost(1f)), style = Stroke(width = 1.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 7f), -flow * 32f)))
 
             // Outbound glowing comet trail (Commons -> Node)
             val tOut = (flow + idx * 0.25f) % 1f
             for (tail in 0..4) {
                 val tt = ((tOut - tail * 0.032f) + 1f) % 1f
-                val inv = 1f - tt
-                val px = inv * inv * cx + 2f * inv * tt * outCtrl.x + tt * tt * pt.x
-                val py = inv * inv * cy + 2f * inv * tt * outCtrl.y + tt * tt * pt.y
-                drawCircle(color = (if (tail == 0) Color.White else BioEmerald).copy(alpha = 1f - tail * 0.20f), radius = 5.0f - tail * 0.8f, center = Offset(px, py))
+                val p = quadPoint(Offset(cx, cy), outCtrl, pt, tt)
+                drawCircle(color = (if (tail == 0) Color.White else BioEmerald).copy(alpha = 1f - tail * 0.20f), radius = 5.0f - tail * 0.8f, center = p)
             }
 
             // Heat-return glowing comet trail (Node -> Commons)
             val tRet = (flow + idx * 0.25f + 0.5f) % 1f
             for (tail in 0..4) {
                 val tt = ((tRet - tail * 0.032f) + 1f) % 1f
-                val inv = 1f - tt
-                val px = inv * inv * pt.x + 2f * inv * tt * retCtrl.x + tt * tt * cx
-                val py = inv * inv * pt.y + 2f * inv * tt * retCtrl.y + tt * tt * cy
-                drawCircle(color = (if (tail == 0) Color.White else SolarAmber).copy(alpha = 1f - tail * 0.20f), radius = 4.4f - tail * 0.7f, center = Offset(px, py))
+                val p = quadPoint(pt, retCtrl, Offset(cx, cy), tt)
+                drawCircle(color = (if (tail == 0) Color.White else SolarAmber).copy(alpha = 1f - tail * 0.20f), radius = 4.4f - tail * 0.7f, center = p)
             }
 
+            // Particle bursts along BOTH outbound & heat-return glowing vectors on >300u spikes
+            drawVectorParticleBurst(Offset(cx, cy), outCtrl, pt, BioEmerald, CyanSignal, seed = 200 + idx)
+            drawVectorParticleBurst(pt, retCtrl, Offset(cx, cy), SolarAmber, ThermalCoral, seed = 300 + idx)
+
             // Outer node glyph
-            drawCircle(color = accent.copy(alpha = 0.26f), radius = 24f, center = pt)
+            drawCircle(color = accent.copy(alpha = (0.26f * glowBoost).coerceAtMost(0.55f)), radius = 24f + (if (burstActive) burstFade * 5f else 0f), center = pt)
             drawArc(
                 color = accent,
                 startAngle = -90f,
@@ -725,10 +923,24 @@ private fun MeridianTopologyCanvas(
             drawContext.canvas.nativeCanvas.drawText(node.nodeId.label.uppercase(), pt.x, ly, labelPaint)
         }
 
-        // Center Commons Hub
+        // Center Commons Hub (+ dual shockwave ring on >300u spike burst)
         val hubCond = commons?.condition ?: 100
         val pulseR = 32f + flow * 18f
         drawCircle(color = BioEmerald.copy(alpha = (1f - flow) * 0.52f), radius = pulseR, center = Offset(cx, cy), style = Stroke(width = 1.8f))
+        if (burstActive) {
+            drawCircle(
+                color = SolarAmber.copy(alpha = burstFade * 0.72f),
+                radius = 34f + burstProgress * 58f,
+                center = Offset(cx, cy),
+                style = Stroke(width = 3.0f * burstFade + 1f)
+            )
+            drawCircle(
+                color = BioEmerald.copy(alpha = burstFade * 0.55f),
+                radius = 34f + (burstProgress * 0.7f) * 44f,
+                center = Offset(cx, cy),
+                style = Stroke(width = 2.0f * burstFade + 0.8f)
+            )
+        }
         drawRoundRect(
             color = Color(0xFF0A2420),
             topLeft = Offset(cx - 34f, cy - 34f),
@@ -736,7 +948,7 @@ private fun MeridianTopologyCanvas(
             cornerRadius = CornerRadius(34f, 34f)
         )
         drawArc(
-            color = BioEmerald,
+            color = if (burstActive) SolarAmber else BioEmerald,
             startAngle = -90f,
             sweepAngle = 360f * (hubCond / 100f),
             useCenter = false,
@@ -744,8 +956,8 @@ private fun MeridianTopologyCanvas(
             size = Size(64f, 64f),
             style = Stroke(width = 3.6f, cap = StrokeCap.Round)
         )
-        labelPaint.color = android.graphics.Color.parseColor("#34D399")
-        drawContext.canvas.nativeCanvas.drawText("COMMONS", cx, cy - 3f, labelPaint)
+        labelPaint.color = android.graphics.Color.parseColor(if (burstActive) "#FBBF24" else "#34D399")
+        drawContext.canvas.nativeCanvas.drawText(if (burstActive) "SPIKE!" else "COMMONS", cx, cy - 3f, labelPaint)
         labelPaint.color = android.graphics.Color.parseColor("#E2F1F8")
         drawContext.canvas.nativeCanvas.drawText("${MeridianState.formatTenths(poolTenths)}", cx, cy + 16f, labelPaint)
     }

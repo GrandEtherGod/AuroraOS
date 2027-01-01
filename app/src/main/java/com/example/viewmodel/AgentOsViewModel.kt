@@ -1,14 +1,21 @@
 package com.example.viewmodel
 
 import android.app.Application
-import androidx.lifecycle.AndroidViewModel
+import android.util.Log
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.GeminiCognitionService
 import com.example.audio.VoiceReadoutController
 import com.example.audio.VoiceReadoutState
+import com.example.cloud.CloudSyncRepository
+import com.example.cloud.CloudSyncState
+import com.example.cloud.CloudSyncStatus
+import com.example.cloud.CloudWorldSnapshot
 import com.example.data.AgentOsDatabase
 import com.example.data.SnapshotRepository
 import com.example.data.WorldSnapshotEntity
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import com.example.model.AgentCapability
 import com.example.model.AgentLifecycleState
 import com.example.model.AgentRole
@@ -37,6 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -74,13 +82,21 @@ data class AgentOsUiState(
     val activeSpecialistNumber: Int? = null,
     // Live Gemini cognition telemetry feed
     val cognitionTraces: List<GeminiCognitionTrace> = emptyList(),
-    val selectedCognitionAgentFilter: String? = null
+    val selectedCognitionAgentFilter: String? = null,
+    // Firebase Auth + Cloud Firestore sync state
+    val cloudSync: CloudSyncState = CloudSyncState()
 ) {
     val displayedWorld: WorldState
         get() = replayWorld ?: liveWorld
 }
 
-class AgentOsViewModel(application: Application) : AndroidViewModel(application) {
+class AgentOsViewModel(
+    application: Application,
+    private val currentUserId: String,
+    private val userEmail: String?,
+    private val userDisplayName: String?,
+    private val cloudRepository: CloudSyncRepository
+) : ViewModel() {
 
     private val engine = WorldSimulationEngine(gridSize = 10)
     private val database = AgentOsDatabase.getInstance(application)
@@ -90,7 +106,15 @@ class AgentOsViewModel(application: Application) : AndroidViewModel(application)
     private val epochRng = Random(7711L)
 
     private val _uiState = MutableStateFlow(
-        AgentOsUiState(liveWorld = engine.createInitialWorld())
+        AgentOsUiState(
+            liveWorld = engine.createInitialWorld(),
+            cloudSync = CloudSyncState(
+                userId = currentUserId,
+                userEmail = userEmail,
+                userDisplayName = userDisplayName,
+                status = CloudSyncStatus.CONNECTING
+            )
+        )
     )
     val uiState: StateFlow<AgentOsUiState> = _uiState.asStateFlow()
 
@@ -106,12 +130,17 @@ class AgentOsViewModel(application: Application) : AndroidViewModel(application)
     val voiceState: StateFlow<VoiceReadoutState> = voiceController.state
 
     private var cachedLedger: MutableList<ClaimLedgerEntry> = mutableListOf()
+    private var latestCloudSnapshots: List<CloudWorldSnapshot> = emptyList()
     private var simulationJob: Job? = null
     private var geminiJob: Job? = null
     private var chronicleJob: Job? = null
+    private var cloudSyncJobs: MutableList<Job> = mutableListOf()
     private var lastAutoCouncilTick = 0L
 
     init {
+        if (currentUserId.isNotBlank()) {
+            startCloudObservers()
+        }
         viewModelScope.launch {
             val existing = repository.getAllClaims()
             if (existing.isEmpty()) {
@@ -242,7 +271,10 @@ class AgentOsViewModel(application: Application) : AndroidViewModel(application)
         )
         val entries = appendPendingClaims(tick, pending)
         val headHash = cachedLedger.lastOrNull()?.entryHash ?: current.liveWorld.lastLedgerHeadHash
-        viewModelScope.launch { repository.appendClaims(entries) }
+        viewModelScope.launch {
+            repository.appendClaims(entries)
+            pushClaimsToCloud(entries)
+        }
         val msg = "$prefix: Refused \"$attemptedAction\" and signed rejection #${entries.firstOrNull()?.index ?: 0} to ledger."
         _uiState.update {
             it.copy(
@@ -271,6 +303,7 @@ class AgentOsViewModel(application: Application) : AndroidViewModel(application)
                 }
             )
         }
+        pushProfileToCloud()
     }
 
     fun toggleCleanBuyerFace() {
@@ -290,6 +323,7 @@ class AgentOsViewModel(application: Application) : AndroidViewModel(application)
                 }
             )
         }
+        pushProfileToCloud()
     }
 
     fun selectDestination(dest: AppDestination) {
@@ -597,7 +631,10 @@ class AgentOsViewModel(application: Application) : AndroidViewModel(application)
             ledger = cachedLedger,
             cleanBuyerFace = current.isCleanBuyerFace
         )
-        viewModelScope.launch { repository.saveChronicle(entry) }
+        viewModelScope.launch {
+            repository.saveChronicle(entry)
+            cloudRepository.saveChronicle(entry)
+        }
         _uiState.update {
             it.copy(
                 chronicleError = null,
@@ -620,6 +657,7 @@ class AgentOsViewModel(application: Application) : AndroidViewModel(application)
             result.fold(
                 onSuccess = { entry ->
                     repository.saveChronicle(entry)
+                    cloudRepository.saveChronicle(entry)
                     _uiState.update {
                         it.copy(
                             isGeneratingChronicle = false,
@@ -687,7 +725,32 @@ class AgentOsViewModel(application: Application) : AndroidViewModel(application)
         val label = customLabel?.takeIf { it.isNotBlank() } ?: "Checkpoint · Tick ${current.tick}"
         viewModelScope.launch {
             repository.saveSnapshot(current, label, isAutoCheckpoint = false)
-            _uiState.update { it.copy(statusBanner = "Saved snapshot \"$label\" to Room.") }
+            val cloudResult = cloudRepository.saveWorldSnapshot(current, label, autoCheckpoint = false)
+            cloudResult.fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            cloudSync = it.cloudSync.copy(
+                                status = CloudSyncStatus.SYNCED,
+                                lastSyncedAtMs = System.currentTimeMillis(),
+                                lastError = null
+                            ),
+                            statusBanner = "Saved \"$label\" locally & synced to Firestore."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            cloudSync = it.cloudSync.copy(
+                                status = CloudSyncStatus.ERROR,
+                                lastError = err.localizedMessage ?: "Cloud snapshot sync failed."
+                            ),
+                            statusBanner = "Saved locally. Cloud sync failed: ${err.localizedMessage ?: "error"}"
+                        )
+                    }
+                }
+            )
         }
     }
 
@@ -932,10 +995,205 @@ class AgentOsViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(statusBanner = msg) }
     }
 
-    override fun onCleared() {
+    // ==================== FIREBASE CLOUD SYNC ====================
+
+    private fun startCloudObservers() {
+        cloudSyncJobs.forEach { it.cancel() }
+        cloudSyncJobs.clear()
+
+        cloudSyncJobs += viewModelScope.launch {
+            cloudRepository.observeSnapshots(currentUserId)
+                .catch { error ->
+                    val root = unwrapFirestoreError(error) ?: return@catch
+                    Log.w("AgentOsVM", "Error observing cloud snapshots", root)
+                    _uiState.update {
+                        it.copy(
+                            cloudSync = it.cloudSync.copy(
+                                status = CloudSyncStatus.ERROR,
+                                lastError = root.message ?: "Failed to observe cloud snapshots."
+                            )
+                        )
+                    }
+                }
+                .collect { snaps ->
+                    latestCloudSnapshots = snaps
+                    _uiState.update {
+                        it.copy(
+                            cloudSync = it.cloudSync.copy(
+                                status = CloudSyncStatus.SYNCED,
+                                cloudSnapshotCount = snaps.size,
+                                lastSyncedAtMs = System.currentTimeMillis(),
+                                lastError = null
+                            )
+                        )
+                    }
+                }
+        }
+
+        cloudSyncJobs += viewModelScope.launch {
+            cloudRepository.observeClaims(currentUserId)
+                .catch { error ->
+                    val root = unwrapFirestoreError(error) ?: return@catch
+                    Log.w("AgentOsVM", "Error observing cloud claims", root)
+                    _uiState.update {
+                        it.copy(
+                            cloudSync = it.cloudSync.copy(
+                                status = CloudSyncStatus.ERROR,
+                                lastError = root.message ?: "Failed to observe cloud claims."
+                            )
+                        )
+                    }
+                }
+                .collect { cloudClaims ->
+                    _uiState.update {
+                        it.copy(
+                            cloudSync = it.cloudSync.copy(cloudClaimCount = cloudClaims.size)
+                        )
+                    }
+                }
+        }
+
+        cloudSyncJobs += viewModelScope.launch {
+            cloudRepository.observeChronicles(currentUserId)
+                .catch { error ->
+                    val root = unwrapFirestoreError(error) ?: return@catch
+                    Log.w("AgentOsVM", "Error observing cloud chronicles", root)
+                    _uiState.update {
+                        it.copy(
+                            cloudSync = it.cloudSync.copy(
+                                status = CloudSyncStatus.ERROR,
+                                lastError = root.message ?: "Failed to observe cloud chronicles."
+                            )
+                        )
+                    }
+                }
+                .collect { cloudChronicles ->
+                    _uiState.update {
+                        it.copy(
+                            cloudSync = it.cloudSync.copy(cloudChronicleCount = cloudChronicles.size)
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun unwrapFirestoreError(error: Throwable): Throwable? {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) {
+            throw error
+        }
+        return firestoreError ?: error
+    }
+
+    private fun pushProfileToCloud() {
+        if (currentUserId.isBlank()) return
+        val s = _uiState.value
+        viewModelScope.launch {
+            cloudRepository.upsertUserProfile(
+                displayName = userDisplayName ?: "Operator",
+                cleanBuyerFace = s.isCleanBuyerFace,
+                observerOnlyMode = s.observerOnlyMode,
+                lastSyncedTick = s.liveWorld.tick
+            )
+        }
+    }
+
+    private fun pushClaimsToCloud(entries: List<ClaimLedgerEntry>) {
+        if (currentUserId.isBlank() || entries.isEmpty()) return
+        viewModelScope.launch {
+            cloudRepository.appendClaims(entries)
+        }
+    }
+
+    fun syncNowToCloud() {
+        if (currentUserId.isBlank()) return
+        val s = _uiState.value
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    cloudSync = it.cloudSync.copy(
+                        status = CloudSyncStatus.SYNCING,
+                        lastError = null
+                    )
+                )
+            }
+            val profileRes = cloudRepository.upsertUserProfile(
+                displayName = userDisplayName ?: "Operator",
+                cleanBuyerFace = s.isCleanBuyerFace,
+                observerOnlyMode = s.observerOnlyMode,
+                lastSyncedTick = s.liveWorld.tick
+            )
+            val snapRes = cloudRepository.saveWorldSnapshot(
+                state = s.liveWorld,
+                label = "Cloud Sync · Tick ${s.liveWorld.tick}",
+                autoCheckpoint = false
+            )
+            val claimsToSync = cachedLedger.takeLast(120)
+            val claimsRes = cloudRepository.appendClaims(claimsToSync)
+            val latestChronicle = bridgeChronicles.value.firstOrNull()
+            val chrRes = latestChronicle?.let { cloudRepository.saveChronicle(it) } ?: Result.success(Unit)
+
+            val firstFailure = profileRes.exceptionOrNull()
+                ?: snapRes.exceptionOrNull()
+                ?: claimsRes.exceptionOrNull()
+                ?: chrRes.exceptionOrNull()
+
+            if (firstFailure != null) {
+                _uiState.update {
+                    it.copy(
+                        cloudSync = it.cloudSync.copy(
+                            status = CloudSyncStatus.ERROR,
+                            lastError = firstFailure.localizedMessage ?: "Firestore sync failed."
+                        ),
+                        statusBanner = "Cloud sync error: ${firstFailure.localizedMessage ?: "check connection"}"
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        cloudSync = it.cloudSync.copy(
+                            status = CloudSyncStatus.SYNCED,
+                            lastSyncedAtMs = System.currentTimeMillis(),
+                            lastError = null
+                        ),
+                        statusBanner = "Synced profile, snapshot & ${claimsToSync.size} claims to Firestore."
+                    )
+                }
+            }
+        }
+    }
+
+    fun restoreLatestCloudSnapshot() {
+        val latest = latestCloudSnapshots.firstOrNull() ?: run {
+            _uiState.update { it.copy(statusBanner = "No cloud snapshots found yet. Tap Sync Now first.") }
+            return
+        }
+        viewModelScope.launch {
+            val decoded = cloudRepository.decodeSnapshot(latest)
+            _uiState.update {
+                it.copy(
+                    replayWorld = decoded,
+                    replaySnapshotLabel = "Cloud · ${latest.label}",
+                    isReplaying = true,
+                    selectedDestination = AppDestination.WORLD,
+                    statusBanner = "Loaded cloud preview \"${latest.label}\" (Tick ${latest.tick})."
+                )
+            }
+        }
+    }
+
+    fun prepareForSignOut() {
+        cloudSyncJobs.forEach { it.cancel() }
+        cloudSyncJobs.clear()
         simulationJob?.cancel()
         geminiJob?.cancel()
         chronicleJob?.cancel()
+    }
+
+    override fun onCleared() {
+        prepareForSignOut()
         voiceController.shutdown()
         super.onCleared()
     }

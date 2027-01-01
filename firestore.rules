@@ -1,0 +1,212 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Security Primitives ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidUserProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             isBoundedString(data.displayName, 0, 100) &&
+             data.cleanBuyerFace is bool &&
+             data.observerOnlyMode is bool &&
+             data.lastSyncedTick is int && data.lastSyncedTick >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidWorldSnapshot(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             isBoundedString(data.label, 1, 120) &&
+             data.tick is int && data.tick >= 0 &&
+             data.healthIndex is number && data.healthIndex >= 0 && data.healthIndex <= 1 &&
+             data.agentCount is int && data.agentCount >= 0 && data.agentCount <= 500 &&
+             data.structureCount is int && data.structureCount >= 0 && data.structureCount <= 500 &&
+             data.autoCheckpoint is bool &&
+             isBoundedString(data.serializedWorldJson, 1, 900000) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidClaimEntry(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.entryIndex is int && data.entryIndex >= 0 &&
+             data.tick is int && data.tick >= 0 &&
+             isBoundedString(data.claimType, 1, 64) &&
+             isBoundedString(data.actorId, 1, 80) &&
+             isBoundedString(data.summary, 1, 600) &&
+             isBoundedString(data.ruleCited, 1, 120) &&
+             isBoundedString(data.outcome, 1, 64) &&
+             isBoundedString(data.prevHash, 1, 128) &&
+             isBoundedString(data.entryHash, 1, 128) &&
+             isBoundedString(data.claimLabel, 1, 32) &&
+             data.recordedAtMs is int && data.recordedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidChronicleEntry(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.tickStart is int && data.tickStart >= 0 &&
+             data.tickEnd is int && data.tickEnd >= data.tickStart &&
+             isBoundedString(data.ledgerHeadHash, 1, 128) &&
+             isBoundedString(data.chroniclerText, 1, 4000) &&
+             isBoundedString(data.oracleInterruptText, 1, 2000) &&
+             data.discrepanciesNoted is int && data.discrepanciesNoted >= 0 && data.discrepanciesNoted <= 100000 &&
+             data.residualsNoted is int && data.residualsNoted >= 0 && data.residualsNoted <= 100000 &&
+             data.refusalsNoted is int && data.refusalsNoted >= 0 && data.refusalsNoted <= 100000 &&
+             data.sourceIsGemini is bool &&
+             (!('modelUsed' in data) || data.modelUsed == null || isBoundedString(data.modelUsed, 0, 100)) &&
+             isBoundedString(data.claimLabel, 1, 32) &&
+             data.recordedAtMs is int && data.recordedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // ---------- Collection Rules ----------
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'cleanBuyerFace', 'observerOnlyMode',
+                         'lastSyncedTick', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'cleanBuyerFace', 'observerOnlyMode',
+                         'lastSyncedTick', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isSignedIn() &&
+                       isValidUserProfile(incoming(), userId) &&
+                       isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'cleanBuyerFace', 'observerOnlyMode',
+                         'lastSyncedTick', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Cloud World Snapshots
+      match /snapshots/{snapshotId} {
+        allow get: if isOwner(userId) && isValidId(snapshotId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(snapshotId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'label', 'tick', 'healthIndex', 'agentCount',
+                           'structureCount', 'autoCheckpoint', 'serializedWorldJson',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'label', 'tick', 'healthIndex', 'agentCount',
+                           'structureCount', 'autoCheckpoint', 'serializedWorldJson',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidWorldSnapshot(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidWorldSnapshot(incoming(), userId) &&
+                         isOwner(userId) &&
+                         isValidId(snapshotId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'label', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(snapshotId);
+      }
+
+      // Immutable Append-Only SHA-256 Claims Ledger
+      match /claims/{claimId} {
+        allow get: if isOwner(userId) && isValidId(claimId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(claimId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'entryIndex', 'tick', 'claimType', 'actorId',
+                           'summary', 'ruleCited', 'outcome', 'prevHash', 'entryHash',
+                           'claimLabel', 'recordedAtMs', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'entryIndex', 'tick', 'claimType', 'actorId',
+                           'summary', 'ruleCited', 'outcome', 'prevHash', 'entryHash',
+                           'claimLabel', 'recordedAtMs', 'createdAt'
+                         ]) &&
+                         isValidClaimEntry(incoming(), userId);
+
+        // Claims are cryptographically hash-chained and immutable once sealed.
+        allow update: if false;
+
+        allow delete: if isOwner(userId) && isValidId(claimId);
+      }
+
+      // Immutable Sealed Bridge Chronicles
+      match /chronicles/{chronicleId} {
+        allow get: if isOwner(userId) && isValidId(chronicleId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(chronicleId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'tickStart', 'tickEnd', 'ledgerHeadHash',
+                           'chroniclerText', 'oracleInterruptText', 'discrepanciesNoted',
+                           'residualsNoted', 'refusalsNoted', 'sourceIsGemini',
+                           'claimLabel', 'recordedAtMs', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'tickStart', 'tickEnd', 'ledgerHeadHash',
+                           'chroniclerText', 'oracleInterruptText', 'discrepanciesNoted',
+                           'residualsNoted', 'refusalsNoted', 'sourceIsGemini',
+                           'modelUsed', 'claimLabel', 'recordedAtMs', 'createdAt'
+                         ]) &&
+                         isValidChronicleEntry(incoming(), userId);
+
+        // Sealed chronicles cannot be altered after creation.
+        allow update: if false;
+
+        allow delete: if isOwner(userId) && isValidId(chronicleId);
+      }
+    }
+  }
+}

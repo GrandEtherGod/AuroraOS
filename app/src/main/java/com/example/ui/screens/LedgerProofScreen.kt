@@ -81,10 +81,10 @@ fun LedgerProofScreen(
         if (selectedFilter == null) sorted else sorted.filter { it.claimType == selectedFilter }
     }
 
+    val p = com.example.ui.theme.AgentOsTheme.palette
     LazyColumn(
         modifier = modifier
-            .fillMaxSize()
-            .background(ObsidianVoid),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -93,12 +93,12 @@ fun LedgerProofScreen(
                 Text(
                     text = VocabularyFirewall.ledgerScreenTitle(clean),
                     style = MaterialTheme.typography.headlineSmall,
-                    color = TextPrimary
+                    color = p.textPrimary
                 )
                 Text(
                     text = VocabularyFirewall.ledgerScreenSubtitle(clean),
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (clean) CyanSignal else SolarAmber
+                    color = if (clean) p.primary else p.tertiary
                 )
             }
         }

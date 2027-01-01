@@ -135,8 +135,9 @@ fun GenomeEvolutionVisualizer(
 
         if (selectedAgent != null) {
             val g = selectedAgent.genome
+            val p = com.example.ui.theme.AgentOsTheme.palette
             HudPanel(
-                borderColor = VioletCouncil.copy(alpha = 0.6f),
+                borderColor = p.auroraAccent.copy(alpha = 0.62f),
                 modifier = Modifier.fillMaxWidth().testTag("genome_radar_card")
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -242,8 +243,9 @@ fun GenomeEvolutionVisualizer(
         }
 
         // 2) Reproduction Escrow Tracker Card
+        val escrowPalette = com.example.ui.theme.AgentOsTheme.palette
         HudPanel(
-            borderColor = if (eligibleParents.size >= 2) BioEmerald.copy(alpha = 0.72f) else GridLine,
+            borderColor = if (eligibleParents.size >= 2) escrowPalette.secondary.copy(alpha = 0.68f) else escrowPalette.gridLine,
             modifier = Modifier.fillMaxWidth().testTag("reproduction_escrow_tracker")
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -252,7 +254,7 @@ fun GenomeEvolutionVisualizer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.ChildFriendly, contentDescription = null, tint = BioEmerald, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.ChildFriendly, contentDescription = null, tint = escrowPalette.secondary, modifier = Modifier.size(18.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Reproduction Escrow Tracker",
@@ -336,6 +338,13 @@ fun GenomeEvolutionVisualizer(
                 }
             }
         }
+
+        // 2b) Interactive Trait Mutation Sandbox (Manual Gene Splicing + Sentience Threshold Stress-Test)
+        GenomeMutationSandboxCard(
+            world = world,
+            selectedAgent = selectedAgent,
+            onSpeakText = onSpeakText
+        )
 
         // 3) Interactive 5-Stage Sentience Verification Ladder Inspector
         SectionHeader(

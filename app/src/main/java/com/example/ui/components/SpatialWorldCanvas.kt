@@ -49,6 +49,8 @@ import com.example.model.VocabularyFirewall
 import com.example.model.WorldState
 import com.example.model.WorldStructure
 import com.example.model.WorldTile
+import com.example.ui.theme.AgentOsPalette
+import com.example.ui.theme.AgentOsTheme
 import com.example.ui.theme.BioEmerald
 import com.example.ui.theme.BiomeBasaltSide
 import com.example.ui.theme.BiomeBasaltTop
@@ -213,6 +215,7 @@ fun SpatialWorldCanvas(
         map
     }
 
+    val p = AgentOsTheme.palette
     Canvas(
         modifier = modifier
             .fillMaxSize()
@@ -267,38 +270,43 @@ fun SpatialWorldCanvas(
         fun depthOf(wx: Float, wz: Float): Float =
             (wx - halfGrid) * sinY + (wz - halfGrid) * cosY
 
-        // 1. Deep Obsidian Atmospheric Void + Volumetric Underglow + Starfield
+        labelPaint.color = p.textPrimary.toArgb()
+        subLabelPaint.color = p.textMuted.toArgb()
+        bubblePaint.color = p.textPrimary.toArgb()
+
+        // 1. Mode-Reactive Luminous Aurora Atmospheric Void + Volumetric Underglow + Starfield
         drawRect(
             brush = Brush.verticalGradient(
-                colors = listOf(Color(0xFF040810), Color(0xFF0B1626), ObsidianVoid)
+                colors = listOf(p.worldHorizonTop, p.worldHorizonBottom, p.voidBg)
             )
         )
         val glowTint = when {
-            killSwitchActive -> ThermalCoral.copy(alpha = 0.22f)
-            isReplaying -> SolarAmber.copy(alpha = 0.16f)
-            thinkingAgentCodename != null -> VioletCouncil.copy(alpha = 0.24f)
-            else -> CyanSignal.copy(alpha = 0.15f)
+            killSwitchActive -> p.error.copy(alpha = 0.25f)
+            isReplaying -> p.tertiary.copy(alpha = 0.20f)
+            thinkingAgentCodename != null -> p.auroraAccent.copy(alpha = 0.28f)
+            else -> p.primary.copy(alpha = 0.19f)
         }
-        val glowCenter = Offset(centerX, centerY + baseTileSpan * 1.3f)
+        val glowCenter = Offset(centerX, centerY + baseTileSpan * 1.25f)
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(glowTint, Color.Transparent),
+                colors = listOf(glowTint, p.auroraGlowSecondary.copy(alpha = 0.14f), Color.Transparent),
                 center = glowCenter,
-                radius = minOf(w, h) * 0.72f
+                radius = minOf(w, h) * 0.78f
             ),
             center = glowCenter,
-            radius = minOf(w, h) * 0.72f
+            radius = minOf(w, h) * 0.78f
         )
 
-        for (i in 0 until 44) {
+        for (i in 0 until 48) {
             val drift = sin(slowPhase * 2f * PI.toFloat() + i * 0.7f) * 8f
             val sx = (((i * 197 + 43) % 100) / 100f * w + drift + w) % w
             val sy = ((i * 311 + 19) % 100) / 100f * h * 0.85f
-            val twinkle = 0.08f + ((sin(pulse * 2f * PI.toFloat() + i) + 1f) * 0.07f)
+            val twinkle = 0.10f + ((sin(pulse * 2f * PI.toFloat() + i) + 1f) * 0.08f)
             val dotColor = when {
-                i % 7 == 0 -> VioletCouncil
-                i % 5 == 0 -> BioEmerald
-                else -> CyanSignal
+                i % 7 == 0 -> p.auroraAccent
+                i % 5 == 0 -> p.secondary
+                i % 11 == 0 -> p.tertiary
+                else -> p.primary
             }
             drawCircle(
                 color = dotColor.copy(alpha = twinkle),
@@ -375,7 +383,8 @@ fun SpatialWorldCanvas(
                 baseDepth = -0.45f,
                 pulse = pulse,
                 deformAmp = meshDeformAmp,
-                isConstructing = activeMut != null || isFreshStructure
+                isConstructing = activeMut != null || isFreshStructure,
+                palette = p
             )
 
             if (cellStructure == null && tile.floraDensity > 0.30f) {
@@ -416,7 +425,8 @@ fun SpatialWorldCanvas(
                     scale = baseTileSpan,
                     pulse = pulse,
                     selected = isSelected,
-                    buildProgress = buildProgress
+                    buildProgress = buildProgress,
+                    palette = p
                 )
             }
         }
@@ -456,7 +466,7 @@ fun SpatialWorldCanvas(
         // 3. Agent Raycast Sensory Fans + Segmented Obstacle-Aware Pathfinding Lines
         world.agents.forEach { agent ->
             if (agent.lifecycle == AgentLifecycleState.RUNNING) {
-                val roleCol = roleColor(agent.role)
+                val roleCol = roleColor(agent.role, p)
                 drawAgentRaycastAndPath(
                     agent = agent,
                     gridSize = world.gridSize,
@@ -595,7 +605,8 @@ fun SpatialWorldCanvas(
                 bubblePaint = bubblePaint,
                 agentTrace = agentTrace,
                 showThoughtBubble = showThoughtBubble,
-                cleanBuyerFace = cleanBuyerFace
+                cleanBuyerFace = cleanBuyerFace,
+                palette = p
             )
         }
     }
@@ -775,7 +786,8 @@ private fun DrawScope.drawTerrainPrism(
     baseDepth: Float,
     pulse: Float,
     deformAmp: Float = 0f,
-    isConstructing: Boolean = false
+    isConstructing: Boolean = false,
+    palette: AgentOsPalette
 ) {
     val half = 0.485f
     val x0 = tile.gx - half
@@ -800,11 +812,11 @@ private fun DrawScope.drawTerrainPrism(
     val b01 = project(x0, baseDepth, z1)
 
     val (topCol, sideCol) = when (tile.biome) {
-        TileBiome.BASALT -> BiomeBasaltTop to BiomeBasaltSide
-        TileBiome.MEADOW -> BiomeMeadowTop to BiomeMeadowSide
-        TileBiome.WETLAND -> BiomeWetlandTop to BiomeWetlandSide
-        TileBiome.CRYSTAL_VEIN -> BiomeCrystalTop to BiomeCrystalSide
-        TileBiome.SCORCHED -> BiomeScorchedTop to BiomeScorchedSide
+        TileBiome.BASALT -> palette.biomeBasaltTop to palette.biomeBasaltSide
+        TileBiome.MEADOW -> palette.biomeMeadowTop to palette.biomeMeadowSide
+        TileBiome.WETLAND -> palette.biomeWetlandTop to palette.biomeWetlandSide
+        TileBiome.CRYSTAL_VEIN -> palette.biomeCrystalTop to palette.biomeCrystalSide
+        TileBiome.SCORCHED -> palette.biomeScorchedTop to palette.biomeScorchedSide
     }
 
     val faceA = Path().apply {
@@ -863,9 +875,10 @@ private fun DrawScope.drawStructure(
     scale: Float,
     pulse: Float,
     selected: Boolean,
-    buildProgress: Float = 1f
+    buildProgress: Float = 1f,
+    palette: AgentOsPalette
 ) {
-    val accent = structureColor(structure.type)
+    val accent = structureColor(structure.type, palette)
     val base = project(structure.gx.toFloat(), tileElevation, structure.gz.toFloat())
     val lvlHeight = (1f + (structure.level - 1) * 0.25f) * buildProgress
 
@@ -949,10 +962,11 @@ private fun DrawScope.drawAgentAvatar(
     bubblePaint: Paint,
     agentTrace: GeminiCognitionTrace?,
     showThoughtBubble: Boolean,
-    cleanBuyerFace: Boolean
+    cleanBuyerFace: Boolean,
+    palette: AgentOsPalette
 ) {
     val color = when (agent.lifecycle) {
-        AgentLifecycleState.RUNNING -> roleColor(agent.role)
+        AgentLifecycleState.RUNNING -> roleColor(agent.role, palette)
         AgentLifecycleState.HIBERNATING -> Color(0xFF64748B)
         AgentLifecycleState.QUARANTINED -> SolarAmber
         AgentLifecycleState.TERMINATED -> ThermalCoral

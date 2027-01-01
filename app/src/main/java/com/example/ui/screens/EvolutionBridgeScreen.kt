@@ -81,10 +81,10 @@ fun EvolutionBridgeScreen(
     val clean = uiState.isCleanBuyerFace
     val world = uiState.displayedWorld
 
+    val p = com.example.ui.theme.AgentOsTheme.palette
     LazyColumn(
         modifier = modifier
-            .fillMaxSize()
-            .background(ObsidianVoid),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -93,12 +93,12 @@ fun EvolutionBridgeScreen(
                 Text(
                     text = VocabularyFirewall.evolutionScreenTitle(clean),
                     style = MaterialTheme.typography.headlineSmall,
-                    color = TextPrimary
+                    color = p.textPrimary
                 )
                 Text(
                     text = VocabularyFirewall.evolutionScreenSubtitle(clean),
                     style = MaterialTheme.typography.labelSmall,
-                    color = VioletCouncil
+                    color = p.auroraAccent
                 )
             }
         }

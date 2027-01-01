@@ -85,10 +85,10 @@ fun EcosystemReplayScreen(
     val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
     val clean = uiState.isCleanBuyerFace
 
+    val p = com.example.ui.theme.AgentOsTheme.palette
     LazyColumn(
         modifier = modifier
-            .fillMaxSize()
-            .background(ObsidianVoid),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -97,12 +97,12 @@ fun EcosystemReplayScreen(
                 Text(
                     text = com.example.model.VocabularyFirewall.economyScreenTitle(clean),
                     style = MaterialTheme.typography.headlineSmall,
-                    color = TextPrimary
+                    color = p.textPrimary
                 )
                 Text(
                     text = com.example.model.VocabularyFirewall.economySubtitle(clean),
                     style = MaterialTheme.typography.labelSmall,
-                    color = BioEmerald
+                    color = p.secondary
                 )
             }
         }

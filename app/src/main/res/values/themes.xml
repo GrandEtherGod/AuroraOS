@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.AgentOS" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#080C12</item>
+        <item name="android:windowBackground">#060914</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
