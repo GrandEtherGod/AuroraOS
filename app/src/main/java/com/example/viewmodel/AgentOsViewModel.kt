@@ -1460,6 +1460,67 @@ class AgentOsViewModel(
         }
     }
 
+    fun triggerBiospherePulse() {
+        _uiState.update { state ->
+            val pulsed = com.example.sim.BiosphereEvolutionEngine.triggerCatalyzePulse(
+                current = state.liveWorld.biosphere,
+                tick = state.liveWorld.tick,
+                tiles = state.liveWorld.tiles,
+                structures = state.liveWorld.structures
+            )
+            state.copy(
+                liveWorld = state.liveWorld.copy(biosphere = pulsed),
+                statusBanner = "UV+Si Catalyze Pulse triggered · ${pulsed.fauna.size} organisms, ${pulsed.totalMutations} mutations."
+            )
+        }
+    }
+
+    fun toggleCosmicMirror() {
+        _uiState.update { state ->
+            val next = !state.liveWorld.universe.mirrorPhysicsActive
+            state.copy(
+                liveWorld = state.liveWorld.copy(
+                    universe = state.liveWorld.universe.copy(mirrorPhysicsActive = next)
+                )
+            )
+        }
+    }
+
+    fun toggleInfiniteExpansion() {
+        _uiState.update { state ->
+            val next = !state.liveWorld.universe.infiniteExpansionActive
+            state.copy(
+                liveWorld = state.liveWorld.copy(
+                    universe = state.liveWorld.universe.copy(infiniteExpansionActive = next)
+                ),
+                statusBanner = if (next) {
+                    "FLRW ΛCDM infinite expansion resumed (ΩΛ=0.685, accelerating)."
+                } else {
+                    "Metric expansion paused at a(t)=${"%.4f".format(state.liveWorld.universe.scaleFactorA)}."
+                }
+            )
+        }
+    }
+
+    fun triggerCosmicMacroEvent() {
+        _uiState.update { state ->
+            val outcome = com.example.sim.CosmicMacroEventEngine.triggerManualEvent(
+                universe = state.liveWorld.universe,
+                biosphere = state.liveWorld.biosphere,
+                tick = state.liveWorld.tick
+            )
+            val ev = outcome.firedNewEvent
+            state.copy(
+                liveWorld = state.liveWorld.copy(
+                    universe = outcome.universe,
+                    biosphere = state.liveWorld.biosphere.copy(chemistry = outcome.chemistry)
+                ),
+                statusBanner = ev?.let { "Cosmic Event: ${it.type.label} — ${it.headline}" }
+                    ?: "Cosmic event fired."
+            )
+        }
+    }
+
     fun prepareForSignOut() {
         cloudSyncJobs.forEach { it.cancel() }
         cloudSyncJobs.clear()

@@ -26,6 +26,23 @@ import com.example.model.Vec3
 import com.example.model.WorldMutationEvent
 import com.example.model.WorldState
 import com.example.model.WorldStructure
+import com.example.model.AtomicChemistryState
+import com.example.model.BiospherePhase
+import com.example.model.BiosphereState
+import com.example.model.BodyPlan
+import com.example.model.ChemicalReactionEvent
+import com.example.model.ConstellationAnchor
+import com.example.model.ElementSymbol
+import com.example.model.EvolutionEventKind
+import com.example.model.EvolutionLogEntry
+import com.example.model.FaunaEntity
+import com.example.model.FaunaGenome
+import com.example.model.ForceBalance
+import com.example.model.GravityWell
+import com.example.model.KnownUniverseState
+import com.example.model.MoleculeCompound
+import com.example.model.ReactionCategory
+import com.example.model.TrophicTier
 import com.example.model.WorldTile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -114,6 +131,8 @@ object WorldStateCodec {
         root.put("amendments", JSONArray().apply { state.amendments.forEach { put(encodeAmendment(it)) } })
         root.put("lineageBirths", JSONArray().apply { state.lineageBirths.forEach { put(encodeBirth(it)) } })
         root.put("epochHistory", JSONArray().apply { state.epochHistory.forEach { put(encodeEpochRecord(it)) } })
+        root.put("biosphere", encodeBiosphere(state.biosphere))
+        root.put("universe", encodeUniverse(state.universe))
 
         return root.toString()
     }
@@ -209,7 +228,9 @@ object WorldStateCodec {
             epochHistory = root.optJSONArray("epochHistory")?.let { arr ->
                 List(arr.length()) { decodeEpochRecord(arr.getJSONObject(it)) }
             } ?: emptyList(),
-            lastLedgerHeadHash = root.optString("lastLedgerHeadHash", "0000000000000000")
+            lastLedgerHeadHash = root.optString("lastLedgerHeadHash", "0000000000000000"),
+            biosphere = root.optJSONObject("biosphere")?.let(::decodeBiosphere) ?: BiosphereState(),
+            universe = root.optJSONObject("universe")?.let(::decodeUniverse) ?: KnownUniverseState()
         )
     }
 
@@ -544,6 +565,305 @@ object WorldStateCodec {
         deltaLabel = o.optString("delta", ""),
         birthOccurred = o.optBoolean("birth", false)
     )
+
+    private fun encodeBiosphere(b: BiosphereState): JSONObject = JSONObject().apply {
+        put("speciesDiscovered", b.speciesDiscovered)
+        put("totalMutations", b.totalMutations)
+        put("totalInteractions", b.totalInteractions)
+        put("totalChemicalReactions", b.totalChemicalReactions)
+        put("phase", b.phase.name)
+        put("chem", JSONObject().apply {
+            put("tempK", b.chemistry.ambientTempK.toDouble())
+            put("ph", b.chemistry.phLevel.toDouble())
+            put("uv", b.chemistry.uvFlux.toDouble())
+            put("complexity", b.chemistry.complexityIndex.toDouble())
+            put("atoms", JSONObject().apply {
+                b.chemistry.atoms.forEach { (k, v) -> put(k.name, v) }
+            })
+            put("mols", JSONObject().apply {
+                b.chemistry.molecules.forEach { (k, v) -> put(k.name, v) }
+            })
+            put("rx", JSONArray().apply {
+                b.chemistry.recentReactions.take(12).forEach { r ->
+                    put(JSONObject().apply {
+                        put("t", r.tick)
+                        put("eq", r.equation)
+                        put("cat", r.category.name)
+                        put("cyl", r.catalyst)
+                        put("kj", r.energyDeltaKJ.toDouble())
+                    })
+                }
+            })
+        })
+        put("fauna", JSONArray().apply {
+            b.fauna.take(32).forEach { f ->
+                put(JSONObject().apply {
+                    put("id", f.entityId)
+                    put("name", f.speciesName)
+                    put("tier", f.tier.name)
+                    put("plan", f.bodyPlan.name)
+                    put("gen", f.generation)
+                    put("ps", f.parentSpeciesId ?: JSONObject.NULL)
+                    put("x", f.x.toDouble()); put("y", f.y.toDouble()); put("z", f.z.toDouble())
+                    put("vx", f.vx.toDouble()); put("vz", f.vz.toDouble())
+                    put("en", f.energy.toDouble())
+                    put("age", f.ageTicks); put("maxAge", f.maxAgeTicks)
+                    put("mut", f.mutations); put("hue", f.dominantHueDeg.toDouble())
+                    put("int", f.interactions); put("sig", f.chemicalSignature); put("ev", f.lastEvent)
+                    put("g", JSONObject().apply {
+                        put("m", f.genome.metabolism.toDouble()); put("sp", f.genome.speed.toDouble())
+                        put("th", f.genome.thermalTolerance.toDouble()); put("ph", f.genome.photosynthesis.toDouble())
+                        put("ag", f.genome.aggression.toDouble()); put("sy", f.genome.symbiosis.toDouble())
+                        put("bl", f.genome.bioluminescence.toDouble()); put("sr", f.genome.sensoryRange.toDouble())
+                    })
+                })
+            }
+        })
+        put("log", JSONArray().apply {
+            b.evolutionLog.take(24).forEach { l ->
+                put(JSONObject().apply {
+                    put("t", l.tick); put("k", l.kind.name)
+                    put("sp", l.speciesName); put("s", l.summary); put("a", l.atomicNote)
+                })
+            }
+        })
+    }
+
+    private fun decodeBiosphere(o: JSONObject): BiosphereState {
+        val cObj = o.optJSONObject("chem")
+        val atomsMap = ElementSymbol.entries.associateWith { e ->
+            cObj?.optJSONObject("atoms")?.optInt(e.name, 100) ?: 100
+        }
+        val molsMap = MoleculeCompound.entries.associateWith { m ->
+            cObj?.optJSONObject("mols")?.optInt(m.name, 10) ?: 10
+        }
+        val rxArr = cObj?.optJSONArray("rx") ?: JSONArray()
+        val rx = List(rxArr.length()) { i ->
+            val r = rxArr.getJSONObject(i)
+            ChemicalReactionEvent(
+                tick = r.optLong("t", 0L),
+                equation = r.optString("eq", ""),
+                category = runCatching { ReactionCategory.valueOf(r.optString("cat")) }.getOrDefault(ReactionCategory.ABIOGENESIS),
+                catalyst = r.optString("cyl", ""),
+                energyDeltaKJ = r.optDouble("kj", 0.0).toFloat()
+            )
+        }
+        val faunaArr = o.optJSONArray("fauna") ?: JSONArray()
+        val fauna = List(faunaArr.length()) { i ->
+            val f = faunaArr.getJSONObject(i)
+            val g = f.optJSONObject("g")
+            FaunaEntity(
+                entityId = f.optString("id", "bio-$i"),
+                speciesName = f.optString("name", "Aquea-mora"),
+                tier = runCatching { TrophicTier.valueOf(f.optString("tier")) }.getOrDefault(TrophicTier.MICROBE),
+                bodyPlan = runCatching { BodyPlan.valueOf(f.optString("plan")) }.getOrDefault(BodyPlan.FLAGELLATE),
+                generation = f.optInt("gen", 1),
+                parentSpeciesId = if (f.isNull("ps")) null else f.optString("ps"),
+                x = f.optDouble("x", 4.0).toFloat(),
+                y = f.optDouble("y", 0.6).toFloat(),
+                z = f.optDouble("z", 4.0).toFloat(),
+                vx = f.optDouble("vx", 0.0).toFloat(),
+                vz = f.optDouble("vz", 0.0).toFloat(),
+                energy = f.optDouble("en", 65.0).toFloat(),
+                ageTicks = f.optInt("age", 0),
+                maxAgeTicks = f.optInt("maxAge", 200),
+                mutations = f.optInt("mut", 0),
+                genome = if (g != null) FaunaGenome(
+                    metabolism = g.optDouble("m", 0.45).toFloat(),
+                    speed = g.optDouble("sp", 0.42).toFloat(),
+                    thermalTolerance = g.optDouble("th", 0.48).toFloat(),
+                    photosynthesis = g.optDouble("ph", 0.30).toFloat(),
+                    aggression = g.optDouble("ag", 0.22).toFloat(),
+                    symbiosis = g.optDouble("sy", 0.50).toFloat(),
+                    bioluminescence = g.optDouble("bl", 0.45).toFloat(),
+                    sensoryRange = g.optDouble("sr", 0.40).toFloat()
+                ) else FaunaGenome(),
+                dominantHueDeg = f.optDouble("hue", 180.0).toFloat(),
+                interactions = f.optInt("int", 0),
+                chemicalSignature = f.optString("sig", "C·H·O"),
+                lastEvent = f.optString("ev", "")
+            )
+        }
+        val logArr = o.optJSONArray("log") ?: JSONArray()
+        val logs = List(logArr.length()) { i ->
+            val l = logArr.getJSONObject(i)
+            EvolutionLogEntry(
+                tick = l.optLong("t", 0L),
+                kind = runCatching { EvolutionEventKind.valueOf(l.optString("k")) }.getOrDefault(EvolutionEventKind.CHEMISTRY),
+                speciesName = l.optString("sp", ""),
+                summary = l.optString("s", ""),
+                atomicNote = l.optString("a", "")
+            )
+        }
+        return BiosphereState(
+            chemistry = AtomicChemistryState(
+                atoms = atomsMap,
+                molecules = molsMap,
+                ambientTempK = cObj?.optDouble("tempK", 291.5)?.toFloat() ?: 291.5f,
+                phLevel = cObj?.optDouble("ph", 7.1)?.toFloat() ?: 7.1f,
+                uvFlux = cObj?.optDouble("uv", 0.42)?.toFloat() ?: 0.42f,
+                complexityIndex = cObj?.optDouble("complexity", 18.0)?.toFloat() ?: 18.0f,
+                recentReactions = rx
+            ),
+            fauna = fauna,
+            speciesDiscovered = o.optInt("speciesDiscovered", fauna.size),
+            totalMutations = o.optInt("totalMutations", 0),
+            totalInteractions = o.optInt("totalInteractions", 0),
+            totalChemicalReactions = o.optInt("totalChemicalReactions", rx.size),
+            phase = runCatching { BiospherePhase.valueOf(o.optString("phase")) }.getOrDefault(BiospherePhase.PREBIOTIC_SOUP),
+            evolutionLog = logs
+        )
+    }
+
+    private fun encodeUniverse(u: KnownUniverseState): JSONObject = JSONObject().apply {
+        put("addr", u.cosmicAddress)
+        put("a", u.scaleFactorA.toDouble())
+        put("h0", u.hubbleFlowKms.toDouble())
+        put("orb", u.orbitalAngleRad.toDouble())
+        put("tilt", u.axialTiltDeg.toDouble())
+        put("irr", u.solarIrradianceWm2.toDouble())
+        put("g", u.surfaceGravityMs2.toDouble())
+        put("ve", u.escapeVelocityKms.toDouble())
+        put("cmb", u.ambientCmbK.toDouble())
+        put("peak", u.planckPeakNm.toDouble())
+        put("sb", u.stefanBoltzmannWm2.toDouble())
+        put("ent", u.boltzmannEntropyJK.toDouble())
+        put("mirror", u.mirrorPhysicsActive)
+        put("ev", u.lastPhysicsEvent)
+        put("lambda", u.darkEnergyOmegaLambda.toDouble())
+        put("omegaM", u.matterOmegaM.toDouble())
+        put("q0", u.decelerationQ0.toDouble())
+        put("ageGyr", u.cosmicAgeGyr.toDouble())
+        put("hNow", u.hubbleParameterNow.toDouble())
+        put("rH", u.observableHorizonUnits.toDouble())
+        put("vRec", u.meanAgentRecession.toDouble())
+        put("z", u.meanAgentRedshiftZ.toDouble())
+        put("infExp", u.infiniteExpansionActive)
+        put("dipole", u.magneticDipolePolarity)
+        put("shield", u.geomagneticShieldPct.toDouble())
+        put("strain", u.gravitationalStrain.toDouble())
+        u.activeMacroEvent?.let { ev ->
+            put("activeEv", JSONObject().apply {
+                put("id", ev.eventId); put("type", ev.type.name)
+                put("st", ev.startTick); put("dur", ev.durationTicks); put("rem", ev.ticksRemaining)
+                put("int", ev.intensity.toDouble()); put("hl", ev.headline); put("imp", ev.physicsImpact)
+            })
+        }
+        put("evHist", JSONArray().apply {
+            u.macroEventHistory.take(10).forEach { ev ->
+                put(JSONObject().apply {
+                    put("id", ev.eventId); put("type", ev.type.name)
+                    put("st", ev.startTick); put("dur", ev.durationTicks); put("rem", ev.ticksRemaining)
+                    put("int", ev.intensity.toDouble()); put("hl", ev.headline); put("imp", ev.physicsImpact)
+                })
+            }
+        })
+        put("wells", JSONArray().apply {
+            u.gravityWells.forEach { w ->
+                put(JSONObject().apply {
+                    put("id", w.id); put("lbl", w.label)
+                    put("gx", w.gx.toDouble()); put("gz", w.gz.toDouble())
+                    put("m", w.massNormalized.toDouble()); put("d", w.potentialDepth.toDouble())
+                })
+            }
+        })
+        put("stars", JSONArray().apply {
+            u.constellations.forEach { c ->
+                put(JSONObject().apply {
+                    put("cid", c.catalogId); put("n", c.name); put("k", c.kind)
+                    put("ra", c.raNorm.toDouble()); put("dec", c.decNorm.toDouble())
+                    put("mag", c.magnitude.toDouble()); put("hex", c.spectralHex)
+                })
+            }
+        })
+    }
+
+    private fun decodeUniverse(o: JSONObject): KnownUniverseState {
+        val wellsArr = o.optJSONArray("wells") ?: JSONArray()
+        val wells = List(wellsArr.length()) { i ->
+            val w = wellsArr.getJSONObject(i)
+            GravityWell(
+                id = w.optString("id", "well-$i"),
+                label = w.optString("lbl", "WELL"),
+                gx = w.optDouble("gx", 5.0).toFloat(),
+                gz = w.optDouble("gz", 5.0).toFloat(),
+                massNormalized = w.optDouble("m", 0.6).toFloat(),
+                potentialDepth = w.optDouble("d", 0.5).toFloat()
+            )
+        }
+        val starsArr = o.optJSONArray("stars") ?: JSONArray()
+        val stars = List(starsArr.length()) { i ->
+            val s = starsArr.getJSONObject(i)
+            ConstellationAnchor(
+                catalogId = s.optString("cid", "★"),
+                name = s.optString("n", "Star"),
+                kind = s.optString("k", "STAR"),
+                raNorm = s.optDouble("ra", 0.5).toFloat(),
+                decNorm = s.optDouble("dec", 0.2).toFloat(),
+                magnitude = s.optDouble("mag", 0.9).toFloat(),
+                spectralHex = s.optLong("hex", 0xFFFFFFFFL)
+            )
+        }
+        return KnownUniverseState(
+            cosmicAddress = o.optString("addr", "Laniakea › Virgo › Milky Way › Orion › Sol-III"),
+            scaleFactorA = o.optDouble("a", 1.0).toFloat(),
+            hubbleFlowKms = o.optDouble("h0", 67.4).toFloat(),
+            orbitalAngleRad = o.optDouble("orb", 0.65).toFloat(),
+            axialTiltDeg = o.optDouble("tilt", 23.44).toFloat(),
+            solarIrradianceWm2 = o.optDouble("irr", 1361.0).toFloat(),
+            surfaceGravityMs2 = o.optDouble("g", 9.807).toFloat(),
+            escapeVelocityKms = o.optDouble("ve", 11.19).toFloat(),
+            ambientCmbK = o.optDouble("cmb", 2.7255).toFloat(),
+            planckPeakNm = o.optDouble("peak", 9940.0).toFloat(),
+            stefanBoltzmannWm2 = o.optDouble("sb", 408.8).toFloat(),
+            boltzmannEntropyJK = o.optDouble("ent", 1.38).toFloat(),
+            mirrorPhysicsActive = o.optBoolean("mirror", true),
+            lastPhysicsEvent = o.optString("ev", ""),
+            gravityWells = wells,
+            constellations = stars,
+            darkEnergyOmegaLambda = o.optDouble("lambda", 0.685).toFloat(),
+            matterOmegaM = o.optDouble("omegaM", 0.315).toFloat(),
+            decelerationQ0 = o.optDouble("q0", -0.527).toFloat(),
+            cosmicAgeGyr = o.optDouble("ageGyr", 13.787).toFloat(),
+            hubbleParameterNow = o.optDouble("hNow", 67.4).toFloat(),
+            observableHorizonUnits = o.optDouble("rH", 10.0).toFloat(),
+            meanAgentRecession = o.optDouble("vRec", 0.0).toFloat(),
+            meanAgentRedshiftZ = o.optDouble("z", 0.0).toFloat(),
+            infiniteExpansionActive = o.optBoolean("infExp", true),
+            magneticDipolePolarity = o.optInt("dipole", 1),
+            geomagneticShieldPct = o.optDouble("shield", 96.0).toFloat(),
+            gravitationalStrain = o.optDouble("strain", 0.0).toFloat(),
+            activeMacroEvent = o.optJSONObject("activeEv")?.let { ev ->
+                com.example.model.CosmicMacroEvent(
+                    eventId = ev.optString("id", "cos-0"),
+                    type = runCatching { com.example.model.CosmicEventType.valueOf(ev.optString("type")) }
+                        .getOrDefault(com.example.model.CosmicEventType.STELLAR_FLARE),
+                    startTick = ev.optLong("st", 0L),
+                    durationTicks = ev.optInt("dur", 8),
+                    ticksRemaining = ev.optInt("rem", 1),
+                    intensity = ev.optDouble("int", 0.7).toFloat(),
+                    headline = ev.optString("hl", ""),
+                    physicsImpact = ev.optString("imp", "")
+                )
+            },
+            macroEventHistory = o.optJSONArray("evHist")?.let { arr ->
+                List(arr.length()) { i ->
+                    val ev = arr.getJSONObject(i)
+                    com.example.model.CosmicMacroEvent(
+                        eventId = ev.optString("id", "cos-$i"),
+                        type = runCatching { com.example.model.CosmicEventType.valueOf(ev.optString("type")) }
+                            .getOrDefault(com.example.model.CosmicEventType.STELLAR_FLARE),
+                        startTick = ev.optLong("st", 0L),
+                        durationTicks = ev.optInt("dur", 8),
+                        ticksRemaining = ev.optInt("rem", 0),
+                        intensity = ev.optDouble("int", 0.7).toFloat(),
+                        headline = ev.optString("hl", ""),
+                        physicsImpact = ev.optString("imp", "")
+                    )
+                }
+            } ?: emptyList()
+        )
+    }
 
     private fun JSONObject.optFloatList(key: String): List<Float> {
         val arr = optJSONArray(key) ?: return emptyList()

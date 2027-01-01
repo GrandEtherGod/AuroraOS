@@ -245,7 +245,9 @@ class WorldSimulationEngine(private val gridSize: Int = 10) {
             entropyHistory = List(24) { 20f - it * 0.1f },
             anomalies = emptyList(),
             meridian = initialMeridian,
-            epoch = 1
+            epoch = 1,
+            biosphere = BiosphereEvolutionEngine.createInitialBiosphere(tiles, structures),
+            universe = KnownUniversePhysicsEngine.createInitialUniverse(tiles, structures)
         )
     }
 
@@ -319,24 +321,41 @@ class WorldSimulationEngine(private val gridSize: Int = 10) {
         val newHealth = (newEnergy * 0.28f + newBiomass * 0.32f + newClimate * 0.26f + (100f - newEntropy) * 0.14f)
             .coerceIn(0f, 100f)
 
-        // Spread flora slightly around Bio-Domes
-        if (nextTick % 2 == 0L) {
-            for (i in tiles.indices) {
-                val t = tiles[i]
-                val nearDome = structures.any {
-                    it.type == StructureType.BIO_DOME && abs(it.gx - t.gx) <= 2 && abs(it.gz - t.gz) <= 2
-                }
-                val nearSpire = structures.any {
-                    it.type == StructureType.SOLAR_SPIRE && abs(it.gx - t.gx) <= 1 && abs(it.gz - t.gz) <= 1
-                }
-                val deltaFlora = when {
-                    nearDome && bioRule?.enabled == true -> 0.018f * bioRule.coefficient
-                    nearSpire && extractRule?.enabled == true -> -0.008f * extractRule.coefficient
-                    t.biome == TileBiome.WETLAND || t.biome == TileBiome.MEADOW -> 0.004f
-                    else -> -0.003f
-                }
-                tiles[i] = t.copy(floraDensity = (t.floraDensity + deltaFlora).coerceIn(0f, 1f))
+        // Grow flora, enrich fertility, and gradually terraform biomes EVERY tick
+        val avgHealthRatio = (newHealth / 100f).coerceIn(0f, 1f)
+        for (i in tiles.indices) {
+            val t = tiles[i]
+            val nearDome = structures.any {
+                it.type == StructureType.BIO_DOME && abs(it.gx - t.gx) <= 2 && abs(it.gz - t.gz) <= 2
             }
+            val nearSpire = structures.any {
+                it.type == StructureType.SOLAR_SPIRE && abs(it.gx - t.gx) <= 1 && abs(it.gz - t.gz) <= 1
+            }
+            val bioBoost = if (bioRule?.enabled == true) bioRule.coefficient else 0.7f
+            val deltaFlora = when {
+                nearDome -> 0.014f * bioBoost
+                nearSpire && extractRule?.enabled == true -> -0.004f * extractRule.coefficient
+                t.biome == TileBiome.WETLAND || t.biome == TileBiome.MEADOW -> 0.006f * bioBoost
+                else -> 0.0035f * avgHealthRatio
+            }
+            val nextFlora = (t.floraDensity + deltaFlora).coerceIn(0f, 1f)
+            val nextFertility = (t.fertility + if (nearDome || nextFlora > 0.65f) 0.003f else 0.001f).coerceIn(0f, 1f)
+            // Progressive biome terraforming as the living world matures
+            val nextBiome = when {
+                t.biome == TileBiome.SCORCHED && (nearDome || nextFlora >= 0.42f) -> TileBiome.MEADOW
+                t.biome == TileBiome.BASALT && nearDome && nextFlora >= 0.58f -> TileBiome.MEADOW
+                t.biome == TileBiome.MEADOW && nextFertility >= 0.94f && t.elevation < 0.42f -> TileBiome.WETLAND
+                else -> t.biome
+            }
+            // Subtle tectonic relief sculpting over time (never flattens below safe minimum)
+            val elevDelta = if (nextBiome != t.biome) 0.02f else if (structures.any { it.gx == t.gx && it.gz == t.gz }) 0.004f else 0f
+            tiles[i] = t.copy(
+                floraDensity = nextFlora,
+                fertility = nextFertility,
+                biome = nextBiome,
+                elevation = (t.elevation + elevDelta).coerceIn(0.14f, 1.48f),
+                version = if (nextBiome != t.biome) t.version + 1 else t.version
+            )
         }
 
         // 3. Step embodied autonomous agents (local utility AI on fast clock)
@@ -401,8 +420,8 @@ class WorldSimulationEngine(private val gridSize: Int = 10) {
                         nextTask = "Repaired ${existingAtCell.type.label} ($gx,$gz)"
                         tokensSpent = 35
                     }
-                } else if (!throttled && roll < 0.20f && structures.size < 16) {
-                    // Build or negotiate claim
+                } else if (!throttled && roll < 0.34f && structures.size < 48) {
+                    // Build or upgrade claim — thriving expanding world up to 48 structures
                     val buildType = when (agent.role) {
                         AgentRole.ARCHITECT -> if (newEnergy < 65f) StructureType.SOLAR_SPIRE else StructureType.RELAY_TOWER
                         AgentRole.ECOLOGIST -> StructureType.BIO_DOME
@@ -549,8 +568,14 @@ class WorldSimulationEngine(private val gridSize: Int = 10) {
                 nextTarget = Vec3(wx, wElev, wz)
             }
 
+            val (expX, expZ) = KnownUniversePhysicsEngine.applyHubbleDriftToPosition(
+                x = nextPos.x,
+                z = nextPos.z,
+                gridSize = gridSize,
+                universe = state.universe
+            )
             agents[i] = agent.copy(
-                position = nextPos,
+                position = Vec3(expX, nextPos.y, expZ),
                 targetPosition = nextTarget,
                 facingDeg = nextFacing,
                 energy = updatedEnergy,
@@ -559,6 +584,89 @@ class WorldSimulationEngine(private val gridSize: Int = 10) {
                 workingMemory = nextMemory,
                 version = agent.version + if (tokensSpent > 0) 1 else 0
             )
+        }
+
+        // 3b. Guaranteed Per-Tick World Growth Pulse: ensure visible construction or structure evolution EVERY tick
+        val hasBuildOrUpgradeThisTick = newMutations.any {
+            it.mutationType == MutationType.CONSTRUCT || it.mutationType == MutationType.UPGRADE
+        }
+        if (!throttled && !hasBuildOrUpgradeThisTick) {
+            val builder = agents.firstOrNull {
+                it.lifecycle == AgentLifecycleState.RUNNING && AgentCapability.WORLD_BUILD in it.capabilities
+            } ?: agents.firstOrNull { it.lifecycle == AgentLifecycleState.RUNNING }
+
+            if (builder != null) {
+                val occupied = structures.map { it.gx to it.gz }.toSet()
+                val shouldConstructNew = structures.size < 48 && (nextTick % 2L == 1L || structures.size < 10)
+                if (shouldConstructNew) {
+                    // Prefer an open cell close to an existing agent/structure so the city grows organically outward
+                    val anchor = structures.randomOrNull(rng)
+                    val candidates = tiles.filter { (it.gx to it.gz) !in occupied && it.gx in 0 until gridSize && it.gz in 0 until gridSize }
+                    val pick = if (anchor != null && candidates.isNotEmpty()) {
+                        candidates.sortedBy { abs(it.gx - anchor.gx) + abs(it.gz - anchor.gz) }
+                            .take(8)
+                            .random(rng)
+                    } else {
+                        candidates.randomOrNull(rng)
+                    }
+                    if (pick != null) {
+                        val bType = when {
+                            pick.biome == TileBiome.CRYSTAL_VEIN -> StructureType.SOLAR_SPIRE
+                            pick.biome == TileBiome.WETLAND || pick.biome == TileBiome.MEADOW -> if (rng.nextFloat() < 0.65f) StructureType.BIO_DOME else StructureType.RELAY_TOWER
+                            else -> listOf(StructureType.SOLAR_SPIRE, StructureType.RELAY_TOWER, StructureType.STORAGE_VAULT).random(rng)
+                        }
+                        structures += WorldStructure(
+                            structureId = nextId("str"),
+                            type = bType,
+                            gx = pick.gx,
+                            gz = pick.gz,
+                            ownerAgentId = builder.agentId,
+                            level = 1,
+                            integrity = 100f,
+                            version = 1,
+                            createdTick = nextTick
+                        )
+                        newMutations += WorldMutationEvent(
+                            eventId = nextId("mut"),
+                            tick = nextTick,
+                            actorAgentId = builder.agentId,
+                            expectedVersion = pick.version,
+                            mutationType = MutationType.CONSTRUCT,
+                            targetGx = pick.gx,
+                            targetGz = pick.gz,
+                            structureType = bType,
+                            ecologicalDelta = "${formatSigned(bType.energyDelta)}E / ${formatSigned(bType.biomassDelta)}B",
+                            status = MutationStatus.COMMITTED,
+                            note = "${builder.codename} expanded ${bType.label} at (${pick.gx},${pick.gz})."
+                        )
+                    }
+                } else {
+                    // Upgrade an existing structure to higher architectural realism tier (up to Lv 6)
+                    val upgradeCandidateIdx = structures.indexOfFirst { it.level < 6 }
+                    if (upgradeCandidateIdx >= 0) {
+                        val target = structures[upgradeCandidateIdx]
+                        val upgraded = target.copy(
+                            level = target.level + 1,
+                            integrity = 100f,
+                            version = target.version + 1
+                        )
+                        structures[upgradeCandidateIdx] = upgraded
+                        newMutations += WorldMutationEvent(
+                            eventId = nextId("mut"),
+                            tick = nextTick,
+                            actorAgentId = builder.agentId,
+                            expectedVersion = target.version,
+                            mutationType = MutationType.UPGRADE,
+                            targetGx = target.gx,
+                            targetGz = target.gz,
+                            structureType = target.type,
+                            ecologicalDelta = "Lv${target.level} → Lv${upgraded.level}",
+                            status = MutationStatus.COMMITTED,
+                            note = "${builder.codename} evolved ${target.type.label} to Level ${upgraded.level}."
+                        )
+                    }
+                }
+            }
         }
 
         // 4. Anomaly detection
@@ -608,7 +716,40 @@ class WorldSimulationEngine(private val gridSize: Int = 10) {
             anomalies = anomalies
         )
 
-        val (meridianState, meridianClaims) = MeridianEvolutionEngine.stepMeridian(updatedState, nextTick, rng)
+        val steppedBiosphere = BiosphereEvolutionEngine.stepBiosphere(
+            current = state.biosphere,
+            nextTick = nextTick,
+            gridSize = gridSize,
+            tiles = tiles,
+            structures = structures,
+            agents = agents,
+            rng = rng
+        )
+        val steppedUniverse = KnownUniversePhysicsEngine.stepUniverse(
+            current = state.universe,
+            nextTick = nextTick,
+            biosphere = steppedBiosphere,
+            tiles = tiles,
+            structures = structures,
+            agents = agents
+        )
+        val macroOutcome = CosmicMacroEventEngine.stepMacroEvents(
+            universe = steppedUniverse,
+            biosphere = steppedBiosphere,
+            nextTick = nextTick,
+            rng = rng
+        )
+        val bioMirroredState = updatedState.copy(
+            biosphere = steppedBiosphere.copy(
+                chemistry = macroOutcome.chemistry.copy(
+                    uvFlux = (macroOutcome.chemistry.uvFlux * 0.65f + (macroOutcome.universe.solarIrradianceWm2 / 1361f) * 0.35f)
+                        .coerceIn(0.12f, 1.0f)
+                )
+            ),
+            universe = macroOutcome.universe
+        )
+
+        val (meridianState, meridianClaims) = MeridianEvolutionEngine.stepMeridian(bioMirroredState, nextTick, rng)
         val pendingClaims = meridianClaims.toMutableList()
         val finalState = if (nextTick > 0L && nextTick % com.example.model.MeridianState.EPOCH_TICKS == 0L) {
             val epochRes = MeridianEvolutionEngine.triggerEvolutionEpoch(meridianState, rng)

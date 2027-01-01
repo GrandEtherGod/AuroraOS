@@ -112,6 +112,10 @@ fun WorldDeckScreen(
     onSpeakText: (String) -> Unit,
     onToggleAiAutonomy: (Boolean) -> Unit = {},
     onCopied: (String) -> Unit = {},
+    onCatalyzePulse: () -> Unit = {},
+    onToggleCosmicMirror: () -> Unit = {},
+    onToggleInfiniteExpansion: () -> Unit = {},
+    onTriggerMacroEvent: () -> Unit = {},
     claims: List<com.example.model.ClaimLedgerEntry>,
     modifier: Modifier = Modifier
 ) {
@@ -128,9 +132,19 @@ fun WorldDeckScreen(
     var enableDof by remember { mutableStateOf(true) }
     var enableHoloGlow by remember { mutableStateOf(true) }
     var showClusters by remember { mutableStateOf(true) }
+    var realismBoostOffset by remember { mutableStateOf(0f) }
+    var showBiosphereDialog by remember { mutableStateOf(false) }
+    var showFauna by remember { mutableStateOf(true) }
+    var showAtoms by remember { mutableStateOf(true) }
+    var showCosmos by remember { mutableStateOf(true) }
+    var showFluidTrails by remember { mutableStateOf(true) }
+    var showQuantumGraph by remember { mutableStateOf(true) }
     val p = AgentOsTheme.palette
     val subnetCount = remember(world.tick, world.agents, world.recentMessages, uiState.protocolBindings) {
         com.example.ui.components.computeHierarchicalClusters(world, uiState.protocolBindings).subnetworks.size
+    }
+    val realismSnapshot = remember(world.tick, world.epoch, world.structures.size, world.structures.sumOf { it.level }, world.metrics.healthIndex, realismBoostOffset) {
+        com.example.ui.components.computeWorldRealism(world, realismBoostOffset)
     }
     val selectedAgent = if (uiState.selectionType == SelectionTargetType.AGENT) {
         world.agents.firstOrNull { it.agentId == uiState.selectedId }
@@ -164,6 +178,11 @@ fun WorldDeckScreen(
             enableDof = enableDof,
             enableHoloGlow = enableHoloGlow,
             showClusters = showClusters,
+            realismBoostOffset = realismBoostOffset,
+            showFauna = showFauna,
+            showAtoms = showAtoms,
+            showCosmos = showCosmos,
+            showFluidTrails = showFluidTrails,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -269,6 +288,88 @@ fun WorldDeckScreen(
                         accent = p.auroraAccent,
                         showDot = true
                     )
+                }
+                val isOneToOne = realismSnapshot.percent >= 95
+                Surface(
+                    color = (if (isOneToOne) p.tertiary else p.primary).copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, if (isOneToOne) p.tertiary else p.primary.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .clickable {
+                            realismBoostOffset = if (realismSnapshot.percent >= 99) 0f else (realismBoostOffset + 0.20f).coerceAtMost(1f)
+                        }
+                        .testTag("realism_phase_pill")
+                ) {
+                    Text(
+                        text = if (isOneToOne) "1:1 REALISM · 100%" else "${realismSnapshot.phase.shortCode} ${realismSnapshot.phase.label.uppercase()} · ${realismSnapshot.percent}%",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (isOneToOne) p.tertiary else p.primary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Surface(
+                    color = p.secondary.copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, p.secondary.copy(alpha = 0.78f)),
+                    modifier = Modifier
+                        .clickable { showBiosphereDialog = true }
+                        .testTag("biosphere_phase_pill")
+                ) {
+                    Text(
+                        text = "${world.biosphere.phase.shortCode} BIO · ${world.biosphere.fauna.size} LIFE",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = p.secondary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Surface(
+                    color = p.auroraAccent.copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, p.auroraAccent.copy(alpha = 0.78f)),
+                    modifier = Modifier
+                        .clickable { showBiosphereDialog = true }
+                        .testTag("cosmos_expansion_pill")
+                ) {
+                    Text(
+                        text = "a(t)=${"%.3f".format(world.universe.scaleFactorA)} · z=${"%.3f".format(world.universe.meanAgentRedshiftZ)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = p.auroraAccent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                world.universe.activeMacroEvent?.let { ev ->
+                    val evAccent = when (ev.type) {
+                        com.example.model.CosmicEventType.STELLAR_FLARE -> p.tertiary
+                        com.example.model.CosmicEventType.MAGNETIC_REVERSAL -> p.secondary
+                        com.example.model.CosmicEventType.DARK_ENERGY_SURGE -> p.auroraAccent
+                        com.example.model.CosmicEventType.GRAVITATIONAL_WAVE -> p.primary
+                        com.example.model.CosmicEventType.MICROMETEOR_SHOWER -> p.tertiary
+                        com.example.model.CosmicEventType.SOLAR_MINIMUM -> p.textMuted
+                    }
+                    Surface(
+                        color = evAccent.copy(alpha = 0.24f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, evAccent),
+                        modifier = Modifier
+                            .clickable { showBiosphereDialog = true }
+                            .testTag("active_cosmic_event_pill")
+                    ) {
+                        Text(
+                            text = "${ev.type.shortCode} · ${ev.ticksRemaining}T",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = evAccent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            if (showQuantumGraph) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    com.example.ui.components.QuantumTimelineOverlay(world = world)
                 }
             }
 
@@ -753,6 +854,86 @@ fun WorldDeckScreen(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
+                Surface(
+                    color = if (showFauna) p.secondary.copy(alpha = 0.24f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (showFauna) p.secondary else p.gridLine.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showFauna = !showFauna }
+                        .testTag("world_fauna_toggle")
+                ) {
+                    Text(
+                        text = if (showFauna) "FAUNA · ${world.biosphere.fauna.size}" else "FAUNA",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (showFauna) p.secondary else p.textMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(
+                    color = if (showAtoms) p.tertiary.copy(alpha = 0.22f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (showAtoms) p.tertiary else p.gridLine.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showAtoms = !showAtoms }
+                        .testTag("world_atoms_toggle")
+                ) {
+                    Text(
+                        text = if (showAtoms) "ATOMS · ON" else "ATOMS",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (showAtoms) p.tertiary else p.textMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(
+                    color = if (showCosmos) p.auroraAccent.copy(alpha = 0.24f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (showCosmos) p.auroraAccent else p.gridLine.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showCosmos = !showCosmos }
+                        .testTag("world_cosmos_toggle")
+                ) {
+                    Text(
+                        text = if (showCosmos) "COSMOS ∞" else "COSMOS",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (showCosmos) p.auroraAccent else p.textMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(
+                    color = if (showFluidTrails) p.secondary.copy(alpha = 0.24f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (showFluidTrails) p.secondary else p.gridLine.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showFluidTrails = !showFluidTrails }
+                        .testTag("world_fluid_trails_toggle")
+                ) {
+                    Text(
+                        text = if (showFluidTrails) "FLUID · ON" else "FLUID",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (showFluidTrails) p.secondary else p.textMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(
+                    color = if (showQuantumGraph) p.primary.copy(alpha = 0.24f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (showQuantumGraph) p.primary else p.gridLine.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showQuantumGraph = !showQuantumGraph }
+                        .testTag("world_quantum_graph_toggle")
+                ) {
+                    Text(
+                        text = if (showQuantumGraph) "Q-GRAPH · ON" else "Q-GRAPH",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (showQuantumGraph) p.primary else p.textMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
             }
 
             // Live Autonomy Interaction Ticker (latest IPC / world mutation)
@@ -949,6 +1130,18 @@ fun WorldDeckScreen(
                 onSpeakText = onSpeakText,
                 onCopied = onCopied,
                 onDismiss = { profiledAgentId = null }
+            )
+        }
+
+        if (showBiosphereDialog) {
+            com.example.ui.components.BiosphereUniverseDialog(
+                biosphere = world.biosphere,
+                universe = world.universe,
+                onCatalyzePulse = onCatalyzePulse,
+                onToggleCosmicMirror = onToggleCosmicMirror,
+                onToggleInfiniteExpansion = onToggleInfiniteExpansion,
+                onTriggerMacroEvent = onTriggerMacroEvent,
+                onDismiss = { showBiosphereDialog = false }
             )
         }
     }

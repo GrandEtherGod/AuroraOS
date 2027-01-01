@@ -375,6 +375,10 @@ fun AgentOsApp(vm: AgentOsViewModel) {
                             onSpeakText = vm::speakText,
                             onToggleAiAutonomy = vm::toggleAiAutonomy,
                             onCopied = vm::showMessage,
+                            onCatalyzePulse = vm::triggerBiospherePulse,
+                            onToggleCosmicMirror = vm::toggleCosmicMirror,
+                            onToggleInfiniteExpansion = vm::toggleInfiniteExpansion,
+                            onTriggerMacroEvent = vm::triggerCosmicMacroEvent,
                             claims = claims
                         )
                         AppDestination.LEDGER -> LedgerProofScreen(

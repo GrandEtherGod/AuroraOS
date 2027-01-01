@@ -211,7 +211,9 @@ data class WorldState(
     val amendments: List<AmendmentProposal> = emptyList(),
     val lineageBirths: List<LineageBirthEvent> = emptyList(),
     val epochHistory: List<EvolutionEpochRecord> = emptyList(),
-    val lastLedgerHeadHash: String = "0000000000000000"
+    val lastLedgerHeadHash: String = "0000000000000000",
+    val biosphere: BiosphereState = BiosphereState(),
+    val universe: KnownUniverseState = KnownUniverseState()
 )
 
 data class SafetyState(

@@ -7,13 +7,20 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -146,38 +153,44 @@ fun SpatialWorldCanvas(
     enableDof: Boolean = true,
     enableHoloGlow: Boolean = true,
     showClusters: Boolean = true,
+    realismBoostOffset: Float = 0f,
+    showFauna: Boolean = true,
+    showAtoms: Boolean = true,
+    showCosmos: Boolean = true,
+    showFluidTrails: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    var yawRad by remember { mutableFloatStateOf(cameraPreset.targetYaw) }
-    var pitchFactor by remember { mutableFloatStateOf(cameraPreset.targetPitch) }
-    var zoom by remember { mutableFloatStateOf(cameraPreset.targetZoom) }
-    var panX by remember { mutableFloatStateOf(0f) }
-    var panY by remember { mutableFloatStateOf(0f) }
+    val yawAnim = remember { Animatable(cameraPreset.targetYaw) }
+    val pitchAnim = remember { Animatable(cameraPreset.targetPitch) }
+    val zoomAnim = remember { Animatable(cameraPreset.targetZoom) }
+    val panXAnim = remember { Animatable(0f) }
+    val panYAnim = remember { Animatable(0f) }
+    val yawRad = yawAnim.value
+    val pitchFactor = pitchAnim.value
+    val zoom = zoomAnim.value
+    val panX = panXAnim.value
+    val panY = panYAnim.value
     var isUserDragging by remember { mutableStateOf(false) }
     var burstOrigin by remember { mutableStateOf<EmitterBurstOrigin?>(null) }
     var burstEpoch by remember { mutableIntStateOf(0) }
     val burstAnim = remember { Animatable(0f) }
     val animScope = rememberCoroutineScope()
 
-    // Smooth camera glide when preset or reset button is tapped
+    val cameraSpring = remember {
+        spring<Float>(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = 240f
+        )
+    }
+
+    // Fluid spring glide when preset or reset button is tapped
     LaunchedEffect(cameraPreset, cameraResetNonce) {
         isUserDragging = false
-        val steps = 16
-        val startYaw = yawRad
-        val startPitch = pitchFactor
-        val startZoom = zoom
-        val startPanX = panX
-        val startPanY = panY
-        for (i in 1..steps) {
-            val f = i.toFloat() / steps
-            val eased = 1f - (1f - f) * (1f - f)
-            yawRad = startYaw + (cameraPreset.targetYaw - startYaw) * eased
-            pitchFactor = startPitch + (cameraPreset.targetPitch - startPitch) * eased
-            zoom = startZoom + (cameraPreset.targetZoom - startZoom) * eased
-            panX = startPanX * (1f - eased)
-            panY = startPanY * (1f - eased)
-            delay(16L)
-        }
+        launch { yawAnim.animateTo(cameraPreset.targetYaw, cameraSpring) }
+        launch { pitchAnim.animateTo(cameraPreset.targetPitch, cameraSpring) }
+        launch { zoomAnim.animateTo(cameraPreset.targetZoom, cameraSpring) }
+        launch { panXAnim.animateTo(0f, cameraSpring) }
+        launch { panYAnim.animateTo(0f, cameraSpring) }
     }
 
     // Gentle living camera orbit when autoOrbit is ON and user is not dragging
@@ -185,7 +198,7 @@ fun SpatialWorldCanvas(
         if (!autoOrbit || isUserDragging || killSwitchActive) return@LaunchedEffect
         while (isActive) {
             delay(32L)
-            yawRad += 0.0024f
+            yawAnim.snapTo(yawAnim.value + 0.0024f)
         }
     }
 
@@ -262,8 +275,16 @@ fun SpatialWorldCanvas(
             HoloShaderCache()
         } else null
     }
+    val fluidCache: Any? = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            BiochemicalFluidShaderCache()
+        } else null
+    }
     val hierarchicalTopology = remember(world.tick, world.agents, world.recentMessages, protocolBindings) {
         computeHierarchicalClusters(world = world, bindings = protocolBindings)
+    }
+    val realismSnapshot = remember(world.tick, world.epoch, world.structures.size, world.structures.sumOf { it.level }, world.metrics.healthIndex, realismBoostOffset) {
+        computeWorldRealism(world = world, manualBoostOffset = realismBoostOffset)
     }
 
     val pickableBuffer = remember { mutableListOf<PickablePoint>() }
@@ -322,64 +343,138 @@ fun SpatialWorldCanvas(
             .semantics {
                 contentDescription = "Interactive 3D AgentOS autonomous world visualizer showing ${world.agents.size} embodied agents, ${world.structures.size} structures, bioluminescent particle emitter layers, raycast pathfinding lines, live construction deformation, cognitive thought bubbles, and 5 Meridian energy nodes."
             }
-            .pointerInput(Unit) {
-                detectTransformGestures { _, pan, gestureZoom, _ ->
-                    isUserDragging = true
-                    zoom = (zoom * gestureZoom).coerceIn(0.62f, 2.2f)
-                    yawRad += pan.x * 0.0058f
-                    pitchFactor = (pitchFactor + pan.y * 0.0012f).coerceIn(0.28f, 0.76f)
-                    panX = (panX + pan.x * 0.14f).coerceIn(-140f, 140f)
-                    panY = (panY + pan.y * 0.14f).coerceIn(-140f, 140f)
-                }
-            }
-            .pointerInput(world.tick, world.agents.size, world.structures.size) {
-                detectTapGestures { tap ->
-                    isUserDragging = false
-                    val hit = pickableBuffer
-                        .map { it to hypot(it.screen.x - tap.x, it.screen.y - tap.y) }
-                        .filter { it.second <= 52f }
-                        .minByOrNull { it.second }
-                        ?.first
-                    if (hit != null) {
-                        val tappedAgent = if (hit.type == SelectionTargetType.AGENT) {
-                            world.agents.firstOrNull { it.agentId == hit.id }
-                        } else null
-                        val tappedStruct = if (hit.type == SelectionTargetType.STRUCTURE) {
-                            world.structures.firstOrNull { it.structureId == hit.id }
-                        } else null
-                        if (tappedAgent != null) {
-                            burstOrigin = EmitterBurstOrigin(
-                                wx = tappedAgent.position.x,
-                                wy = tappedAgent.position.y + 0.45f,
-                                wz = tappedAgent.position.z,
-                                color = roleColor(tappedAgent.role, p),
-                                cascadeAll = false
-                            )
-                            burstEpoch++
-                            animScope.launch {
-                                burstAnim.snapTo(0f)
-                                burstAnim.animateTo(1f, tween(980, easing = FastOutSlowInEasing))
-                            }
-                        } else if (tappedStruct != null) {
-                            val tileElev = world.tiles.firstOrNull { it.gx == tappedStruct.gx && it.gz == tappedStruct.gz }?.elevation ?: 0.5f
-                            burstOrigin = EmitterBurstOrigin(
-                                wx = tappedStruct.gx.toFloat(),
-                                wy = tileElev + 0.55f,
-                                wz = tappedStruct.gz.toFloat(),
-                                color = structureColor(tappedStruct.type, p),
-                                cascadeAll = false
-                            )
-                            burstEpoch++
-                            animScope.launch {
-                                burstAnim.snapTo(0f)
-                                burstAnim.animateTo(1f, tween(980, easing = FastOutSlowInEasing))
+            .pointerInput(cameraPreset) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var gestureActive = false
+                    var lastPanX = 0f
+                    var lastPanY = 0f
+                    var velYaw = 0f
+                    var velPitch = 0f
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.count { it.pressed }
+                        if (pressed >= 1) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val rotChange = event.calculateRotation()
+                            val moved = abs(panChange.x) > 0.8f ||
+                                abs(panChange.y) > 0.8f ||
+                                abs(zoomChange - 1f) > 0.004f ||
+                                abs(rotChange) > 0.35f
+                            if (moved || pressed >= 2) {
+                                gestureActive = true
+                                isUserDragging = true
+                                val nextYaw = if (pressed >= 2) {
+                                    yawAnim.value + Math.toRadians(rotChange.toDouble()).toFloat() * 0.9f + panChange.x * 0.003f
+                                } else {
+                                    yawAnim.value + panChange.x * 0.0068f
+                                }
+                                val nextPitch = (pitchAnim.value + panChange.y * 0.0014f).coerceIn(0.24f, 0.80f)
+                                // Elastic soft bounds beyond 0.58f..2.30f (snaps smoothly back on release)
+                                val nextZoom = (zoomAnim.value * zoomChange).coerceIn(0.46f, 2.65f)
+                                val panMult = if (pressed >= 2) 0.55f else 0.14f
+                                val nextPanX = (panXAnim.value + panChange.x * panMult).coerceIn(-210f, 210f)
+                                val nextPanY = (panYAnim.value + panChange.y * panMult).coerceIn(-210f, 210f)
+                                velYaw = panChange.x * 0.006f
+                                velPitch = panChange.y * 0.0011f
+                                lastPanX = panChange.x
+                                lastPanY = panChange.y
+                                animScope.launch {
+                                    yawAnim.snapTo(nextYaw)
+                                    pitchAnim.snapTo(nextPitch)
+                                    zoomAnim.snapTo(nextZoom)
+                                    panXAnim.snapTo(nextPanX)
+                                    panYAnim.snapTo(nextPanY)
+                                }
+                                event.changes.forEach { if (it.position != it.previousPosition) it.consume() }
                             }
                         }
-                        onSelect(hit.type, hit.id)
-                    } else {
-                        onSelect(SelectionTargetType.NONE, null)
+                    } while (event.changes.any { it.pressed })
+
+                    if (gestureActive) {
+                        // Spring momentum inertia & elastic zoom/pan rebound on lift
+                        val targetZoom = zoomAnim.value.coerceIn(0.58f, 2.30f)
+                        val targetPitch = pitchAnim.value.coerceIn(0.28f, 0.76f)
+                        val targetPanX = panXAnim.value.coerceIn(-160f, 160f)
+                        val targetPanY = panYAnim.value.coerceIn(-160f, 160f)
+                        val momentumYaw = yawAnim.value + (velYaw * 12f).coerceIn(-0.45f, 0.45f)
+                        val momentumPitch = (targetPitch + (velPitch * 7f).coerceIn(-0.12f, 0.12f)).coerceIn(0.28f, 0.76f)
+                        animScope.launch {
+                            launch { yawAnim.animateTo(momentumYaw, spring(dampingRatio = 0.78f, stiffness = 130f)) }
+                            launch { pitchAnim.animateTo(momentumPitch, spring(dampingRatio = 0.76f, stiffness = 160f)) }
+                            launch { zoomAnim.animateTo(targetZoom, spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = 220f)) }
+                            launch { panXAnim.animateTo(targetPanX, spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = 200f)) }
+                            launch { panYAnim.animateTo(targetPanY, spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = 200f)) }
+                            delay(420L)
+                            if (abs(lastPanX) >= 0f && abs(lastPanY) >= 0f) {
+                                isUserDragging = false
+                            }
+                        }
                     }
                 }
+            }
+            .pointerInput(world.tick, world.agents.size, world.structures.size, cameraPreset) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        // Smooth spring-focus reset on double-tap
+                        isUserDragging = false
+                        animScope.launch {
+                            launch { yawAnim.animateTo(cameraPreset.targetYaw, cameraSpring) }
+                            launch { pitchAnim.animateTo(cameraPreset.targetPitch, cameraSpring) }
+                            launch { zoomAnim.animateTo(cameraPreset.targetZoom, cameraSpring) }
+                            launch { panXAnim.animateTo(0f, cameraSpring) }
+                            launch { panYAnim.animateTo(0f, cameraSpring) }
+                        }
+                    },
+                    onTap = { tap ->
+                        isUserDragging = false
+                        val hit = pickableBuffer
+                            .map { it to hypot(it.screen.x - tap.x, it.screen.y - tap.y) }
+                            .filter { it.second <= 52f }
+                            .minByOrNull { it.second }
+                            ?.first
+                        if (hit != null) {
+                            val tappedAgent = if (hit.type == SelectionTargetType.AGENT) {
+                                world.agents.firstOrNull { it.agentId == hit.id }
+                            } else null
+                            val tappedStruct = if (hit.type == SelectionTargetType.STRUCTURE) {
+                                world.structures.firstOrNull { it.structureId == hit.id }
+                            } else null
+                            if (tappedAgent != null) {
+                                burstOrigin = EmitterBurstOrigin(
+                                    wx = tappedAgent.position.x,
+                                    wy = tappedAgent.position.y + 0.45f,
+                                    wz = tappedAgent.position.z,
+                                    color = roleColor(tappedAgent.role, p),
+                                    cascadeAll = false
+                                )
+                                burstEpoch++
+                                animScope.launch {
+                                    burstAnim.snapTo(0f)
+                                    burstAnim.animateTo(1f, tween(980, easing = FastOutSlowInEasing))
+                                }
+                            } else if (tappedStruct != null) {
+                                val tileElev = world.tiles.firstOrNull { it.gx == tappedStruct.gx && it.gz == tappedStruct.gz }?.elevation ?: 0.5f
+                                burstOrigin = EmitterBurstOrigin(
+                                    wx = tappedStruct.gx.toFloat(),
+                                    wy = tileElev + 0.55f,
+                                    wz = tappedStruct.gz.toFloat(),
+                                    color = structureColor(tappedStruct.type, p),
+                                    cascadeAll = false
+                                )
+                                burstEpoch++
+                                animScope.launch {
+                                    burstAnim.snapTo(0f)
+                                    burstAnim.animateTo(1f, tween(980, easing = FastOutSlowInEasing))
+                                }
+                            }
+                            onSelect(hit.type, hit.id)
+                        } else {
+                            onSelect(SelectionTargetType.NONE, null)
+                        }
+                    }
+                )
             }
     ) {
         val w = size.width
@@ -414,6 +509,27 @@ fun SpatialWorldCanvas(
                 colors = listOf(p.worldHorizonTop, p.worldHorizonBottom, p.voidBg)
             )
         )
+        // 1b. Progressive Planetary Horizon, Sun Disk & Crepuscular Rays (Phase 3 -> Pure 1:1 Realism)
+        drawPlanetaryHorizonAtmosphere(
+            width = w,
+            height = h,
+            slowPhase = slowPhase,
+            pulse = pulse,
+            realism = realismSnapshot,
+            palette = p
+        )
+        // 1c. Known-Universe Celestial Sky Map (Milky Way, Polaris/Sirius/Vega/M31/Sgr A*)
+        if (showCosmos) {
+            drawKnownUniverseCelestialMap(
+                width = w,
+                height = h,
+                universe = world.universe,
+                slowPhase = slowPhase,
+                pulse = pulse,
+                palette = p,
+                labelPaint = subLabelPaint
+            )
+        }
         val glowTint = when {
             killSwitchActive -> p.error.copy(alpha = 0.25f)
             isReplaying -> p.tertiary.copy(alpha = 0.20f)
@@ -477,6 +593,21 @@ fun SpatialWorldCanvas(
         }
         drawPath(path = baseFrame, color = CyanSignal.copy(alpha = 0.16f), style = Stroke(width = 1.2f))
 
+        // 1d. Spacetime Curvature Gravity Wells (Φ = -GM/r) & Expanding Hubble Horizon Shells
+        if (showCosmos) {
+            drawSpacetimeGravityWellsAndOrbit(
+                centerX = centerX,
+                centerY = centerY,
+                baseTileSpan = baseTileSpan,
+                pitchFactor = pitchFactor,
+                tiles = world.tiles,
+                universe = world.universe,
+                project = ::project,
+                pulse = pulse,
+                palette = p
+            )
+        }
+
         pickableBuffer.clear()
 
         val structuresByCell = world.structures.associateBy { it.gx to it.gz }
@@ -518,16 +649,28 @@ fun SpatialWorldCanvas(
                 pulse = pulse,
                 deformAmp = meshDeformAmp,
                 isConstructing = activeMut != null || isFreshStructure,
-                palette = p
+                palette = p,
+                realism = realismSnapshot
             )
 
             if (cellStructure == null && tile.floraDensity > 0.30f) {
-                drawFloraCluster(
-                    tile = tile,
-                    project = ::project,
-                    scale = baseTileSpan,
-                    pulse = pulse
-                )
+                if (realismSnapshot.bioDetail > 0.12f) {
+                    drawEnhancedFloraCanopy(
+                        tile = tile,
+                        project = ::project,
+                        scale = baseTileSpan,
+                        pulse = pulse,
+                        realism = realismSnapshot,
+                        palette = p
+                    )
+                } else {
+                    drawFloraCluster(
+                        tile = tile,
+                        project = ::project,
+                        scale = baseTileSpan,
+                        pulse = pulse
+                    )
+                }
                 if (tile.floraDensity > 0.52f && (tile.gx + tile.gz) % 2 == 0) {
                     val sporeT = (pulse + tile.gx * 0.17f + tile.gz * 0.29f) % 1f
                     val sp = project(
@@ -560,9 +703,65 @@ fun SpatialWorldCanvas(
                     pulse = pulse,
                     selected = isSelected,
                     buildProgress = buildProgress,
-                    palette = p
+                    palette = p,
+                    realism = realismSnapshot
                 )
             }
+        }
+
+        // 2a. Ground Transit Conduits & Sky-Bridges connecting neighboring built structures
+        drawInterStructureTransitLinks(
+            structures = world.structures,
+            tiles = world.tiles,
+            project = ::project,
+            scale = baseTileSpan,
+            pulse = pulse,
+            realism = realismSnapshot,
+            palette = p
+        )
+
+        // 2a-bis. Atomic & Molecular Reaction Fields + Living Evolving Fauna & Wildlife
+        if (showAtoms) {
+            drawAtomicChemicalFields(
+                tiles = world.tiles,
+                biosphere = world.biosphere,
+                project = ::project,
+                scale = baseTileSpan,
+                pulse = pulse,
+                slowPhase = slowPhase,
+                palette = p
+            )
+        }
+        if (showFluidTrails) {
+            drawBiochemicalFluidLayer(
+                width = w,
+                height = h,
+                tiles = world.tiles,
+                biosphere = world.biosphere,
+                project = ::project,
+                scale = baseTileSpan,
+                pulse = pulse,
+                slowPhase = slowPhase,
+                palette = p,
+                fluidCache = fluidCache
+            )
+            drawOrganicMutationTrails(
+                world = world,
+                project = ::project,
+                scale = baseTileSpan,
+                pulse = pulse,
+                palette = p
+            )
+        }
+        if (showFauna) {
+            drawLivingFaunaAndWildlife(
+                biosphere = world.biosphere,
+                project = ::project,
+                scale = baseTileSpan,
+                pulse = pulse,
+                slowPhase = slowPhase,
+                palette = p
+            )
         }
 
         // 2b. Holographic Construction Laser Beams (builder agent -> active construction site)
@@ -923,7 +1122,24 @@ fun SpatialWorldCanvas(
             )
         }
 
-        // 8. Depth-of-Field Post-Processing (Atmospheric Haze, Bokeh Discs, Aperture Vignette)
+        // 8. Volumetric Clouds & Depth-of-Field Post-Processing
+        drawVolumetricClouds(
+            width = w,
+            height = h,
+            slowPhase = slowPhase,
+            realism = realismSnapshot,
+            palette = p
+        )
+        if (showCosmos) {
+            drawCosmicMacroEventEffects(
+                width = w,
+                height = h,
+                universe = world.universe,
+                pulse = pulse,
+                slowPhase = slowPhase,
+                palette = p
+            )
+        }
         if (enableDof) {
             drawDofPostProcess(
                 width = w,
@@ -1112,7 +1328,8 @@ private fun DrawScope.drawTerrainPrism(
     pulse: Float,
     deformAmp: Float = 0f,
     isConstructing: Boolean = false,
-    palette: AgentOsPalette
+    palette: AgentOsPalette,
+    realism: WorldRealismSnapshot
 ) {
     val half = 0.485f
     val x0 = tile.gx - half
@@ -1164,6 +1381,23 @@ private fun DrawScope.drawTerrainPrism(
         style = Stroke(width = if (isConstructing) 2.0f else 0.85f)
     )
 
+    // Progressive terrain strata, specular elevation bevels, caustics & grass tufts
+    drawTerrainRealismDetails(
+        tile = tile,
+        t00 = t00,
+        t10 = t10,
+        t11 = t11,
+        t01 = t01,
+        b01 = b01,
+        b11 = b11,
+        b10 = b10,
+        topY = topY,
+        project = project,
+        pulse = pulse,
+        realism = realism,
+        palette = palette
+    )
+
     val center = project(tile.gx.toFloat(), topY, tile.gz.toFloat())
     when (tile.biome) {
         TileBiome.CRYSTAL_VEIN -> {
@@ -1201,7 +1435,8 @@ private fun DrawScope.drawStructure(
     pulse: Float,
     selected: Boolean,
     buildProgress: Float = 1f,
-    palette: AgentOsPalette
+    palette: AgentOsPalette,
+    realism: WorldRealismSnapshot
 ) {
     val accent = structureColor(structure.type, palette)
     val base = project(structure.gx.toFloat(), tileElevation, structure.gz.toFloat())
@@ -1272,6 +1507,17 @@ private fun DrawScope.drawStructure(
             drawCircle(color = SolarAmber, radius = scale * 0.09f, center = Offset(base.x, base.y - h * 0.5f))
         }
     }
+
+    // Progressive directional cast shadow, lit architectural tiers, geodesic ribs & specular glints
+    drawStructureRealismOverlay(
+        structure = structure,
+        base = base,
+        scale = scale,
+        lvlHeight = lvlHeight,
+        pulse = pulse,
+        realism = realism,
+        palette = palette
+    )
 }
 
 private fun DrawScope.drawAgentAvatar(
