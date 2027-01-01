@@ -93,7 +93,10 @@ data class AgentOsUiState(
     val protocolBindings: List<ProtocolBinding> = emptyList(),
     val aiAutonomyEnabled: Boolean = false,
     // Firebase Auth + Cloud Firestore sync state
-    val cloudSync: CloudSyncState = CloudSyncState()
+    val cloudSync: CloudSyncState = CloudSyncState(),
+    // Quantum entanglement wormhole state overrides
+    val collapsedWormholeIds: Set<String> = emptySet(),
+    val wormholeFidelityBoosts: Map<String, Float> = emptyMap()
 ) {
     val displayedWorld: WorldState
         get() = replayWorld ?: liveWorld
@@ -1518,6 +1521,242 @@ class AgentOsViewModel(
                 statusBanner = ev?.let { "Cosmic Event: ${it.type.label} — ${it.headline}" }
                     ?: "Cosmic event fired."
             )
+        }
+    }
+
+    fun updateQuantumFieldTuning(
+        expansionRateMultiplier: Float,
+        darkEnergyOmegaLambda: Float,
+        gravitationalConstantScale: Float,
+        quantumCouplingAlphaScale: Float
+    ) {
+        _uiState.update { state ->
+            val u = state.liveWorld.universe
+            val nextExp = expansionRateMultiplier.coerceIn(0.0f, 4.0f)
+            val nextLambda = darkEnergyOmegaLambda.coerceIn(0.10f, 1.40f)
+            val nextG = gravitationalConstantScale.coerceIn(0.25f, 3.00f)
+            val nextAlpha = quantumCouplingAlphaScale.coerceIn(0.50f, 2.00f)
+            val updatedUniverse = u.copy(
+                expansionRateMultiplier = nextExp,
+                darkEnergyOmegaLambda = nextLambda,
+                gravitationalConstantScale = nextG,
+                quantumCouplingAlphaScale = nextAlpha,
+                surfaceGravityMs2 = (com.example.model.KnownUniverseConstants.EARTH_GRAVITY_MS2.toFloat() * nextG),
+                escapeVelocityKms = 11.186f * kotlin.math.sqrt(nextG),
+                hubbleParameterNow = com.example.model.KnownUniverseConstants.HUBBLE_H0.toFloat() * nextExp,
+                lastPhysicsEvent = "Tuned: H₀=${"%.2f".format(nextExp)}× · ΩΛ=${"%.2f".format(nextLambda)} · G=${"%.2f".format(nextG)}× · α=${"%.2f".format(nextAlpha)}×"
+            )
+            state.copy(liveWorld = state.liveWorld.copy(universe = updatedUniverse))
+        }
+    }
+
+    fun resetQuantumFieldDefaults() {
+        updateQuantumFieldTuning(
+            expansionRateMultiplier = 1.0f,
+            darkEnergyOmegaLambda = 0.685f,
+            gravitationalConstantScale = 1.0f,
+            quantumCouplingAlphaScale = 1.0f
+        )
+        _uiState.update { it.copy(statusBanner = "Quantum field constants restored to Planck SI defaults (1.0×).") }
+    }
+
+    fun toggleWormholeMeasurement(linkId: String, pairLabel: String) {
+        _uiState.update { state ->
+            val wasCollapsed = linkId in state.collapsedWormholeIds
+            val nextCollapsed = if (wasCollapsed) {
+                state.collapsedWormholeIds - linkId
+            } else {
+                state.collapsedWormholeIds + linkId
+            }
+            val nextBoosts = if (wasCollapsed) {
+                state.wormholeFidelityBoosts + (linkId to ((state.wormholeFidelityBoosts[linkId] ?: 0f) + 0.05f).coerceAtMost(0.32f))
+            } else {
+                state.wormholeFidelityBoosts
+            }
+            state.copy(
+                collapsedWormholeIds = nextCollapsed,
+                wormholeFidelityBoosts = nextBoosts,
+                statusBanner = if (wasCollapsed) {
+                    "Re-entangled wormhole $pairLabel — non-local coherence restored."
+                } else {
+                    "Measured wormhole $pairLabel — Bell pair collapsed to classical limit."
+                }
+            )
+        }
+    }
+
+    fun injectNonLocalWormholePulse(
+        linkId: String,
+        senderId: String,
+        senderCodename: String,
+        recipientId: String,
+        recipientCodename: String
+    ) {
+        val current = _uiState.value
+        if (current.safety.killSwitchActive) {
+            _uiState.update { it.copy(statusBanner = "Kill-Switch active — non-local sync pulse blocked.") }
+            return
+        }
+        val sender = current.liveWorld.agents.firstOrNull { it.agentId == senderId } ?: return
+        val msg = SpatialMessage(
+            messageId = "msg-er-${System.currentTimeMillis()}-${Random.nextInt(100, 999)}",
+            tick = current.liveWorld.tick,
+            senderId = senderId,
+            senderCodename = senderCodename,
+            recipientId = recipientId,
+            channel = MessageChannel.COUNCIL,
+            origin = sender.position,
+            radius = 12f,
+            intent = MessageIntent.GEMINI_PLAN,
+            payload = "[ER=EPR SYNC] Phase-locked twin packet teleported $senderCodename ⟷ $recipientCodename.",
+            ttlTicks = 14,
+            sourceIsGemini = true
+        )
+        _uiState.update { state ->
+            val boost = ((state.wormholeFidelityBoosts[linkId] ?: 0f) + 0.08f).coerceAtMost(0.35f)
+            state.copy(
+                liveWorld = state.liveWorld.copy(
+                    recentMessages = (listOf(msg) + state.liveWorld.recentMessages).take(40)
+                ),
+                collapsedWormholeIds = state.collapsedWormholeIds - linkId,
+                wormholeFidelityBoosts = state.wormholeFidelityBoosts + (linkId to boost),
+                statusBanner = "ER=EPR sync pulse injected between $senderCodename & $recipientCodename."
+            )
+        }
+        viewModelScope.launch { repository.recordMessages(listOf(msg)) }
+    }
+
+    fun reinjectCausalityLoop(spec: com.example.ui.components.CausalityReinjectionSpec) {
+        if (refuseIfObserverOnly("Re-inject temporal causality loop from T${spec.snapshot.tick}")) return
+        viewModelScope.launch {
+            val baseWorld = repository.loadWorldState(spec.snapshot)
+            val div = spec.divergenceScale.coerceIn(0.25f, 2.0f)
+
+            // Mutate targeted agents' genomes in exact eighths; leave extraction & dominance locked
+            val mutatedAgents = baseWorld.agents.map { agt ->
+                if (spec.targetAgentId != null && agt.agentId != spec.targetAgentId) {
+                    agt
+                } else {
+                    val g = agt.genome
+                    val nextGenome = g.copy(
+                        cooperationEighths = (g.cooperationEighths + spec.cooperationDeltaEighths).coerceIn(0, 8),
+                        explorationEighths = (g.explorationEighths + spec.explorationDeltaEighths).coerceIn(0, 8),
+                        careEighths = (g.careEighths + spec.careDeltaEighths).coerceIn(0, 8),
+                        riskEighths = (g.riskEighths + spec.riskDeltaEighths).coerceIn(0, 8),
+                        mutationCount = g.mutationCount + 1
+                    )
+                    val scopeTag = if (spec.targetAgentId == null) "ALL" else agt.codename
+                    agt.copy(
+                        genome = nextGenome,
+                        workingMemory = "Causality loop T${spec.snapshot.tick} [$scopeTag/${spec.mutationBias.label} ${"%.1f".format(div)}x] injected.",
+                        version = agt.version + 1
+                    )
+                }
+            }
+
+            // Apply lightweight tile / ecological shift matching the injected mutation bias
+            val biasTiles = baseWorld.tiles.mapIndexed { idx, tile ->
+                when (spec.mutationBias) {
+                    com.example.model.MutationType.PLANT_FLORA -> if (idx % 3 == 0) {
+                        tile.copy(floraDensity = (tile.floraDensity + 0.14f * div).coerceIn(0f, 1f))
+                    } else tile
+                    com.example.model.MutationType.HARVEST -> if (idx % 4 == 0) {
+                        tile.copy(floraDensity = (tile.floraDensity - 0.08f * div).coerceIn(0.05f, 1f))
+                    } else tile
+                    else -> tile
+                }
+            }
+            val biasStructures = baseWorld.structures.mapIndexed { idx, s ->
+                when (spec.mutationBias) {
+                    com.example.model.MutationType.REPAIR -> s.copy(integrity = (s.integrity + 14f * div).coerceIn(0f, 100f))
+                    com.example.model.MutationType.UPGRADE -> if (idx % 2 == 0) s.copy(level = (s.level + 1).coerceAtMost(6)) else s
+                    else -> s
+                }
+            }
+
+            val biasHealthDelta = when (spec.mutationBias) {
+                com.example.model.MutationType.PLANT_FLORA -> 5.0f
+                com.example.model.MutationType.REPAIR -> 4.0f
+                com.example.model.MutationType.UPGRADE -> 3.0f
+                com.example.model.MutationType.CONSTRUCT -> 2.0f
+                com.example.model.MutationType.HARVEST -> -2.0f
+                com.example.model.MutationType.POLICY_BLOCK -> 0f
+            }
+            val netHealthShift = (
+                (spec.cooperationDeltaEighths + spec.careDeltaEighths) * 1.9f +
+                    spec.explorationDeltaEighths * 0.7f -
+                    spec.riskDeltaEighths * 1.3f +
+                    biasHealthDelta
+                ) * div
+
+            val nextHealth = (baseWorld.metrics.healthIndex + netHealthShift).coerceIn(18f, 100f)
+            val nextEntropy = (baseWorld.metrics.entropy + spec.riskDeltaEighths * 2.4f * div - spec.careDeltaEighths * 1.6f * div).coerceIn(6f, 95f)
+            val nextMetrics = baseWorld.metrics.copy(healthIndex = nextHealth, entropy = nextEntropy)
+
+            val nextBiosphere = if (spec.triggerBioMutationWave) {
+                com.example.sim.BiosphereEvolutionEngine.triggerCatalyzePulse(
+                    current = baseWorld.biosphere,
+                    tick = baseWorld.tick,
+                    tiles = biasTiles,
+                    structures = biasStructures
+                )
+            } else baseWorld.biosphere
+
+            val actor = mutatedAgents.firstOrNull { spec.targetAgentId == null || it.agentId == spec.targetAgentId }
+                ?: mutatedAgents.firstOrNull()
+            val mutEvent = com.example.model.WorldMutationEvent(
+                eventId = "mut-loop-${System.currentTimeMillis()}",
+                tick = baseWorld.tick,
+                actorAgentId = actor?.agentId ?: "SYSTEM",
+                expectedVersion = actor?.version ?: 1,
+                mutationType = spec.mutationBias,
+                targetGx = actor?.position?.x?.toInt()?.coerceIn(0, baseWorld.gridSize - 1) ?: 4,
+                targetGz = actor?.position?.z?.toInt()?.coerceIn(0, baseWorld.gridSize - 1) ?: 4,
+                structureType = null,
+                ecologicalDelta = "ΔH=${if (netHealthShift >= 0f) "+" else ""}${"%.1f".format(netHealthShift)}%",
+                status = com.example.model.MutationStatus.COMMITTED,
+                note = "Causality branch from T${spec.snapshot.tick} (C:${spec.cooperationDeltaEighths} E:${spec.explorationDeltaEighths} K:${spec.careDeltaEighths} R:${spec.riskDeltaEighths})"
+            )
+            val loopMsg = SpatialMessage(
+                messageId = "msg-loop-${System.currentTimeMillis()}",
+                tick = baseWorld.tick,
+                senderId = actor?.agentId ?: "SYSTEM",
+                senderCodename = actor?.codename ?: "TIMELINE",
+                recipientId = null,
+                channel = MessageChannel.BROADCAST,
+                origin = actor?.position ?: Vec3(4.5f, 0.5f, 4.5f),
+                radius = 12f,
+                intent = MessageIntent.WARN_DECAY,
+                payload = "[LOOP BRANCH T${spec.snapshot.tick}] Re-injected ${spec.mutationBias.label} vector at ${"%.2f".format(div)}× divergence.",
+                ttlTicks = 16,
+                sourceIsGemini = true
+            )
+
+            val branchedWorld = baseWorld.copy(
+                agents = mutatedAgents,
+                tiles = biasTiles,
+                structures = biasStructures,
+                metrics = nextMetrics,
+                biosphere = nextBiosphere,
+                healthHistory = (baseWorld.healthHistory + nextHealth).takeLast(48),
+                entropyHistory = (baseWorld.entropyHistory + nextEntropy).takeLast(48),
+                recentMutations = (listOf(mutEvent) + baseWorld.recentMutations).take(40),
+                recentMessages = (listOf(loopMsg) + baseWorld.recentMessages).take(40)
+            )
+            val branchLabel = "Loop Branch · T${baseWorld.tick} (${spec.mutationBias.label})"
+            repository.saveSnapshot(branchedWorld, branchLabel, isAutoCheckpoint = false)
+            repository.recordMessages(listOf(loopMsg))
+            repository.recordMutations(listOf(mutEvent))
+
+            _uiState.update { state ->
+                state.copy(
+                    liveWorld = branchedWorld,
+                    replayWorld = null,
+                    replaySnapshotLabel = null,
+                    isReplaying = false,
+                    statusBanner = "Causality loop branched from T${spec.snapshot.tick} · Saved \"$branchLabel\"."
+                )
+            }
         }
     }
 

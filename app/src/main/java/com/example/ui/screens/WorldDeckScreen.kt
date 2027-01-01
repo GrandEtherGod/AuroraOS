@@ -116,6 +116,13 @@ fun WorldDeckScreen(
     onToggleCosmicMirror: () -> Unit = {},
     onToggleInfiniteExpansion: () -> Unit = {},
     onTriggerMacroEvent: () -> Unit = {},
+    snapshots: List<com.example.data.WorldSnapshotEntity> = emptyList(),
+    onPreviewSnapshot: (com.example.data.WorldSnapshotEntity) -> Unit = {},
+    onReinjectCausalityLoop: (com.example.ui.components.CausalityReinjectionSpec) -> Unit = {},
+    onMeasureWormhole: (String, String) -> Unit = { _, _ -> },
+    onInjectWormholePulse: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onUpdateQuantumField: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
+    onResetQuantumDefaults: () -> Unit = {},
     claims: List<com.example.model.ClaimLedgerEntry>,
     modifier: Modifier = Modifier
 ) {
@@ -139,9 +146,37 @@ fun WorldDeckScreen(
     var showCosmos by remember { mutableStateOf(true) }
     var showFluidTrails by remember { mutableStateOf(true) }
     var showQuantumGraph by remember { mutableStateOf(true) }
+    var heatmapMode by remember { mutableStateOf(com.example.ui.components.HeatmapMode.OFF) }
+    var showDialogueFeed by remember { mutableStateOf(true) }
+    var showNeuralSpectrogram by remember { mutableStateOf(true) }
+    var showWormholes by remember { mutableStateOf(true) }
+    var showWormholeInspector by remember { mutableStateOf(false) }
+    var selectedWormholeId by remember { mutableStateOf<String?>(null) }
+    var showCausalityDialog by remember { mutableStateOf(false) }
+    var filterConfig by remember { mutableStateOf(com.example.ui.components.BioluminescentFilterConfig()) }
+    var showTuningDialog by remember { mutableStateOf(false) }
+    var tuningInitialTab by remember { mutableIntStateOf(0) }
     val p = AgentOsTheme.palette
-    val subnetCount = remember(world.tick, world.agents, world.recentMessages, uiState.protocolBindings) {
-        com.example.ui.components.computeHierarchicalClusters(world, uiState.protocolBindings).subnetworks.size
+    val hierarchicalTopology = remember(world.tick, world.agents, world.recentMessages, uiState.protocolBindings) {
+        com.example.ui.components.computeHierarchicalClusters(world, uiState.protocolBindings)
+    }
+    val subnetCount = hierarchicalTopology.subnetworks.size
+    val quantumWormholes = remember(
+        world.tick,
+        world.agents,
+        world.recentMessages,
+        hierarchicalTopology,
+        uiState.protocolBindings,
+        uiState.collapsedWormholeIds,
+        uiState.wormholeFidelityBoosts
+    ) {
+        com.example.ui.components.computeQuantumWormholeLinks(
+            world = world,
+            topology = hierarchicalTopology,
+            bindings = uiState.protocolBindings,
+            collapsedOverrides = uiState.collapsedWormholeIds,
+            fidelityBoosts = uiState.wormholeFidelityBoosts
+        )
     }
     val realismSnapshot = remember(world.tick, world.epoch, world.structures.size, world.structures.sumOf { it.level }, world.metrics.healthIndex, realismBoostOffset) {
         com.example.ui.components.computeWorldRealism(world, realismBoostOffset)
@@ -183,6 +218,12 @@ fun WorldDeckScreen(
             showAtoms = showAtoms,
             showCosmos = showCosmos,
             showFluidTrails = showFluidTrails,
+            heatmapMode = heatmapMode,
+            showWormholes = showWormholes,
+            selectedWormholeId = selectedWormholeId,
+            collapsedWormholeIds = uiState.collapsedWormholeIds,
+            wormholeFidelityBoosts = uiState.wormholeFidelityBoosts,
+            filterConfig = filterConfig,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -289,6 +330,23 @@ fun WorldDeckScreen(
                         showDot = true
                     )
                 }
+                if (showWormholes && quantumWormholes.isNotEmpty()) {
+                    Surface(
+                        color = p.auroraAccent.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, p.auroraAccent.copy(alpha = 0.78f)),
+                        modifier = Modifier
+                            .clickable { showWormholeInspector = true }
+                            .testTag("quantum_wormholes_top_pill")
+                    ) {
+                        Text(
+                            text = "${quantumWormholes.size} ER WORMHOLES",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = p.auroraAccent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
                 val isOneToOne = realismSnapshot.percent >= 95
                 Surface(
                     color = (if (isOneToOne) p.tertiary else p.primary).copy(alpha = 0.22f),
@@ -364,12 +422,35 @@ fun WorldDeckScreen(
                 }
             }
 
-            if (showQuantumGraph) {
+            if (showQuantumGraph || showDialogueFeed || heatmapMode != com.example.ui.components.HeatmapMode.OFF) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
                 ) {
-                    com.example.ui.components.QuantumTimelineOverlay(world = world)
+                    if (showDialogueFeed) {
+                        com.example.ui.components.AgentDialogueFeedHud(
+                            messages = world.recentMessages,
+                            agents = world.agents,
+                            cleanBuyerFace = uiState.isCleanBuyerFace,
+                            onFocusAgent = { agentId ->
+                                onSelect(SelectionTargetType.AGENT, agentId)
+                            }
+                        )
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (showQuantumGraph) {
+                            com.example.ui.components.QuantumTimelineOverlay(world = world)
+                        }
+                        if (heatmapMode != com.example.ui.components.HeatmapMode.OFF) {
+                            com.example.ui.components.HeatmapLegendChip(mode = heatmapMode)
+                        }
+                    }
                 }
             }
 
@@ -574,7 +655,19 @@ fun WorldDeckScreen(
                     val roleReadings = if (!uiState.isCleanBuyerFace) {
                         com.example.sovereignty.MarionBridgeEngine.readingsForAgent(selectedAgent, world, claims)
                     } else emptyList()
-                    AgentInspectorCard(
+                    val latestAgentTrace = uiState.cognitionTraces.firstOrNull { it.agentId == selectedAgent.agentId }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (showNeuralSpectrogram) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                com.example.ui.components.NeuralSpectrogramOverlay(
+                                    agent = selectedAgent,
+                                    world = world,
+                                    latestTrace = latestAgentTrace,
+                                    isThinking = thinkingCodename == selectedAgent.codename
+                                )
+                            }
+                        }
+                        AgentInspectorCard(
                         agent = selectedAgent,
                         isThinking = thinkingCodename == selectedAgent.codename,
                         cleanBuyerFace = uiState.isCleanBuyerFace,
@@ -592,6 +685,7 @@ fun WorldDeckScreen(
                             onToggleLifecycle(selectedAgent.agentId, next)
                         }
                     )
+                    }
                 } else if (selectedStructure != null) {
                     StructureInspectorCard(
                         structure = selectedStructure,
@@ -934,6 +1028,146 @@ fun WorldDeckScreen(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
+                val heatActive = heatmapMode != com.example.ui.components.HeatmapMode.OFF
+                val heatAccent = when (heatmapMode) {
+                    com.example.ui.components.HeatmapMode.TEMP -> p.tertiary
+                    com.example.ui.components.HeatmapMode.CHEMICAL -> p.secondary
+                    com.example.ui.components.HeatmapMode.OFF -> p.textMuted
+                }
+                Surface(
+                    color = if (heatActive) heatAccent.copy(alpha = 0.24f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (heatActive) heatAccent else p.gridLine.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { heatmapMode = heatmapMode.next() }
+                        .testTag("world_heatmap_toggle")
+                ) {
+                    Text(
+                        text = "HEAT · ${heatmapMode.shortLabel}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (heatActive) heatAccent else p.textMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(
+                    color = if (showDialogueFeed) p.auroraAccent.copy(alpha = 0.24f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (showDialogueFeed) p.auroraAccent else p.gridLine.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showDialogueFeed = !showDialogueFeed }
+                        .testTag("world_comms_feed_toggle")
+                ) {
+                    Text(
+                        text = if (showDialogueFeed) "COMMS · ON" else "COMMS",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (showDialogueFeed) p.auroraAccent else p.textMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(
+                    color = if (showNeuralSpectrogram) p.primary.copy(alpha = 0.24f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (showNeuralSpectrogram) p.primary else p.gridLine.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showNeuralSpectrogram = !showNeuralSpectrogram }
+                        .testTag("world_neural_spectrogram_toggle")
+                ) {
+                    Text(
+                        text = if (showNeuralSpectrogram) "NEURAL · ON" else "NEURAL",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (showNeuralSpectrogram) p.primary else p.textMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(
+                    color = if (showWormholes) p.auroraAccent.copy(alpha = 0.24f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (showWormholes) p.auroraAccent else p.gridLine.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showWormholes = !showWormholes }
+                        .testTag("world_wormholes_toggle")
+                ) {
+                    Text(
+                        text = if (showWormholes) "ER · ${quantumWormholes.size}" else "ER OFF",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (showWormholes) p.auroraAccent else p.textMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(
+                    color = p.auroraAccent.copy(alpha = 0.18f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, p.auroraAccent.copy(alpha = 0.78f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showWormholeInspector = true }
+                        .testTag("open_wormhole_inspector_button")
+                ) {
+                    Text(
+                        text = "WORMHOLES",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = p.auroraAccent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(
+                    color = p.tertiary.copy(alpha = 0.20f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, p.tertiary.copy(alpha = 0.80f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showCausalityDialog = true }
+                        .testTag("open_causality_loop_button")
+                ) {
+                    Text(
+                        text = "CAUSALITY LOOP",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = p.tertiary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(
+                    color = filterConfig.preset.primaryTint.copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, filterConfig.preset.primaryTint.copy(alpha = 0.82f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable {
+                            tuningInitialTab = 0
+                            showTuningDialog = true
+                        }
+                        .testTag("open_bio_grade_button")
+                ) {
+                    Text(
+                        text = "GRADE · ${filterConfig.preset.shortCode}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = filterConfig.preset.primaryTint,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(
+                    color = p.auroraAccent.copy(alpha = 0.20f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, p.auroraAccent.copy(alpha = 0.82f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable {
+                            tuningInitialTab = 1
+                            showTuningDialog = true
+                        }
+                        .testTag("open_qfield_tuning_button")
+                ) {
+                    Text(
+                        text = "Q-TUNE · G${"%.1f".format(world.universe.gravitationalConstantScale)}×",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = p.auroraAccent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
             }
 
             // Live Autonomy Interaction Ticker (latest IPC / world mutation)
@@ -1142,6 +1376,55 @@ fun WorldDeckScreen(
                 onToggleInfiniteExpansion = onToggleInfiniteExpansion,
                 onTriggerMacroEvent = onTriggerMacroEvent,
                 onDismiss = { showBiosphereDialog = false }
+            )
+        }
+
+        if (showWormholeInspector) {
+            com.example.ui.components.QuantumEntanglementInspectorDialog(
+                links = quantumWormholes,
+                selectedLinkId = selectedWormholeId,
+                onSelectLink = { selectedWormholeId = it },
+                onMeasureOrReEntangle = { link ->
+                    onMeasureWormhole(link.linkId, "${link.anchorAgentA.codename}⟷${link.anchorAgentB.codename}")
+                },
+                onInjectNonLocalPulse = { link ->
+                    onInjectWormholePulse(
+                        link.linkId,
+                        link.anchorAgentA.agentId,
+                        link.anchorAgentA.codename,
+                        link.anchorAgentB.agentId,
+                        link.anchorAgentB.codename
+                    )
+                },
+                onFocusAgent = { agentId -> onSelect(SelectionTargetType.AGENT, agentId) },
+                onDismiss = { showWormholeInspector = false }
+            )
+        }
+
+        if (showCausalityDialog) {
+            com.example.ui.components.TemporalCausalityDialog(
+                snapshots = snapshots,
+                currentWorld = world,
+                agents = world.agents,
+                isReplaying = uiState.isReplaying,
+                replaySnapshotLabel = uiState.replaySnapshotLabel,
+                onPreviewSnapshot = onPreviewSnapshot,
+                onExitReplay = onExitReplay,
+                onReinjectLoop = onReinjectCausalityLoop,
+                onDismiss = { showCausalityDialog = false }
+            )
+        }
+
+        if (showTuningDialog) {
+            com.example.ui.components.QuantumFilterTuningDialog(
+                initialTab = tuningInitialTab,
+                filterConfig = filterConfig,
+                universe = world.universe,
+                onUpdateFilter = { filterConfig = it },
+                onUpdateQuantumField = onUpdateQuantumField,
+                onToggleInfiniteExpansion = onToggleInfiniteExpansion,
+                onResetQuantumDefaults = onResetQuantumDefaults,
+                onDismiss = { showTuningDialog = false }
             )
         }
     }

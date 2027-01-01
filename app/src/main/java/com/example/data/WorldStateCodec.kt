@@ -742,6 +742,9 @@ object WorldStateCodec {
         put("dipole", u.magneticDipolePolarity)
         put("shield", u.geomagneticShieldPct.toDouble())
         put("strain", u.gravitationalStrain.toDouble())
+        put("expMult", u.expansionRateMultiplier.toDouble())
+        put("gScale", u.gravitationalConstantScale.toDouble())
+        put("alphaScale", u.quantumCouplingAlphaScale.toDouble())
         u.activeMacroEvent?.let { ev ->
             put("activeEv", JSONObject().apply {
                 put("id", ev.eventId); put("type", ev.type.name)
@@ -833,6 +836,9 @@ object WorldStateCodec {
             magneticDipolePolarity = o.optInt("dipole", 1),
             geomagneticShieldPct = o.optDouble("shield", 96.0).toFloat(),
             gravitationalStrain = o.optDouble("strain", 0.0).toFloat(),
+            expansionRateMultiplier = o.optDouble("expMult", 1.0).toFloat(),
+            gravitationalConstantScale = o.optDouble("gScale", 1.0).toFloat(),
+            quantumCouplingAlphaScale = o.optDouble("alphaScale", 1.0).toFloat(),
             activeMacroEvent = o.optJSONObject("activeEv")?.let { ev ->
                 com.example.model.CosmicMacroEvent(
                     eventId = ev.optString("id", "cos-0"),

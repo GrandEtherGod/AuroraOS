@@ -80,7 +80,11 @@ data class KnownUniverseState(
     val geomagneticShieldPct: Float = 96.0f,
     val gravitationalStrain: Float = 0.0f,
     val activeMacroEvent: CosmicMacroEvent? = null,
-    val macroEventHistory: List<CosmicMacroEvent> = emptyList()
+    val macroEventHistory: List<CosmicMacroEvent> = emptyList(),
+    // Real-time Quantum Field Tuning multipliers
+    val expansionRateMultiplier: Float = 1.0f,
+    val gravitationalConstantScale: Float = 1.0f,
+    val quantumCouplingAlphaScale: Float = 1.0f
 )
 
 enum class CosmicEventType(val shortCode: String, val label: String) {

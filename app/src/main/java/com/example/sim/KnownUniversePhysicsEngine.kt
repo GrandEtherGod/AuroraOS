@@ -68,28 +68,29 @@ object KnownUniversePhysicsEngine {
         val wienPeakNm = (KnownUniverseConstants.WIEN_B_NM_K / tempK.toDouble()).toFloat()
         val stefanBoltzmann = (KnownUniverseConstants.STEFAN_BOLTZMANN * tempK.toDouble().pow(4.0)).toFloat()
 
-        // 3. Gravitational coupling: real world mass density from terrain elevation + structures
+        // 3. Gravitational coupling: real world mass density scaled by tuned G multiplier
+        val gScale = base.gravitationalConstantScale.coerceIn(0.2f, 3.5f)
         val avgElev = if (tiles.isNotEmpty()) tiles.map { it.elevation }.average().toFloat() else 0.5f
-        val massRatio = (0.94f + avgElev * 0.06f + structures.size * 0.0024f).coerceIn(0.88f, 1.18f)
+        val massRatio = ((0.94f + avgElev * 0.06f + structures.size * 0.0024f) * gScale).coerceIn(0.18f, 3.8f)
         val surfaceG = KnownUniverseConstants.EARTH_GRAVITY_MS2.toFloat() * massRatio
         val escapeVelKms = 11.186f * sqrt(massRatio)
 
         // 4. Friedmann-Lemaître-Robertson-Walker (FLRW) ΛCDM Infinite Accelerating Expansion
-        val omegaLambda = base.darkEnergyOmegaLambda
+        val omegaLambda = base.darkEnergyOmegaLambda.coerceIn(0.05f, 1.50f)
         val omegaM = base.matterOmegaM
+        val expMult = base.expansionRateMultiplier.coerceIn(0.0f, 4.0f)
         val aPrev = base.scaleFactorA.coerceAtLeast(1.0f)
         val eFactorPrev = sqrt((omegaM / aPrev.toDouble().pow(3.0) + omegaLambda).coerceAtLeast(0.01)).toFloat()
-        val hubbleNow = KnownUniverseConstants.HUBBLE_H0.toFloat() * eFactorPrev
         // Accelerating scale growth a(t) unboundedly (never clamped!) when infiniteExpansionActive is ON
-        val da = if (base.infiniteExpansionActive) {
-            aPrev * eFactorPrev * 0.0042f
+        val da = if (base.infiniteExpansionActive && expMult > 0f) {
+            aPrev * eFactorPrev * 0.0042f * expMult
         } else 0f
         val scaleA = aPrev + da
         val eSq = (omegaM / scaleA.toDouble().pow(3.0) + omegaLambda).toFloat().coerceAtLeast(0.01f)
         val qNow = (0.5f * (omegaM / scaleA.toDouble().pow(3.0)).toFloat() - omegaLambda) / eSq
-        val hubbleLocal = KnownUniverseConstants.HUBBLE_H0.toFloat() * sqrt(eSq)
+        val hubbleLocal = KnownUniverseConstants.HUBBLE_H0.toFloat() * sqrt(eSq) * (if (expMult > 0f) expMult else 0f)
         val horizonUnits = 10.0f * scaleA
-        val cosmicAge = base.cosmicAgeGyr + if (base.infiniteExpansionActive) 0.00012f * scaleA else 0f
+        val cosmicAge = base.cosmicAgeGyr + if (base.infiniteExpansionActive) 0.00012f * scaleA * expMult else 0f
 
         // Real cosmological redshift z = a(t)/a₀ - 1 & Hubble recession v = H(a) * r
         val redshiftZ = (scaleA - 1.0f).coerceAtLeast(0f)
@@ -107,15 +108,16 @@ object KnownUniversePhysicsEngine {
         val entropyMicro = ln((molStates * bioStates + 1).toDouble()).toFloat()
 
         // 6. Spacetime curvature gravity wells Φ = -GM/r from densest structures
-        val wells = computeGravityWells(tiles, structures)
+        val wells = computeGravityWells(tiles, structures, gScale)
 
-        // 7. Weak/EM force balance coupled to live solar UV + molecular counts
-        val weakScale = (0.00014f + (solarIrradiance / 1361f) * 0.00009f + biosphere.chemistry.uvFlux * 0.00008f)
+        // 7. Weak/EM force balance coupled to live solar UV + molecular counts + tuned α scale
+        val alphaScale = base.quantumCouplingAlphaScale.coerceIn(0.5f, 2.0f)
+        val weakScale = (0.00014f + (solarIrradiance / 1361f) * 0.00009f + biosphere.chemistry.uvFlux * 0.00008f) * alphaScale
 
         val eventNote = when {
             nextTick % 10L == 0L -> "ΛCDM a(t)=${"%.3f".format(scaleA)} · z=${"%.3f".format(redshiftZ)} · R_H=${"%.1f".format(horizonUnits)}"
             nextTick % 7L == 0L -> "Solar ${solarIrradiance.toInt()} W/m² · g=${"%.2f".format(surfaceG)} m/s² · q=${"%.2f".format(qNow)}"
-            else -> "H(a)=${"%.1f".format(hubbleLocal)} km/s/Mpc · ${wells.size} wells · Λ=${"%.3f".format(omegaLambda)}"
+            else -> "H(a)=${"%.1f".format(hubbleLocal)} km/s/Mpc · ${wells.size} wells · G=${"%.2f".format(gScale)}×"
         }
 
         return base.copy(
@@ -131,7 +133,7 @@ object KnownUniversePhysicsEngine {
             massConservationPct = 100.0f,
             forces = ForceBalance(
                 strongNuclear = 1.0f,
-                electromagnetic = (1.0 / KnownUniverseConstants.FINE_STRUCTURE_INV).toFloat(),
+                electromagnetic = (1.0 / KnownUniverseConstants.FINE_STRUCTURE_INV).toFloat() * alphaScale,
                 weakNuclear = weakScale,
                 gravityNorm = massRatio
             ),
@@ -162,7 +164,7 @@ object KnownUniversePhysicsEngine {
         val cz = (gridSize - 1) * 0.5f
         val dx = x - cx
         val dz = z - cz
-        val driftFrac = ((universe.hubbleParameterNow / 67.4f) * 0.0045f).coerceAtMost(0.02f)
+        val driftFrac = ((universe.hubbleParameterNow / 67.4f) * 0.0045f).coerceAtMost(0.032f)
         val nx = (x + dx * driftFrac).coerceIn(0.3f, gridSize - 0.7f)
         val nz = (z + dz * driftFrac).coerceIn(0.3f, gridSize - 0.7f)
         return nx to nz
@@ -170,25 +172,26 @@ object KnownUniversePhysicsEngine {
 
     private fun computeGravityWells(
         tiles: List<WorldTile>,
-        structures: List<WorldStructure>
+        structures: List<WorldStructure>,
+        gScale: Float = 1.0f
     ): List<GravityWell> {
         val sortedByMass = structures.sortedByDescending { it.level * 10 + it.integrity.toInt() }.take(5)
         if (sortedByMass.isNotEmpty()) {
             return sortedByMass.map { s ->
-                val mass = (0.45f + s.level * 0.16f).coerceIn(0.3f, 1.3f)
+                val mass = ((0.45f + s.level * 0.16f) * gScale).coerceIn(0.2f, 3.2f)
                 GravityWell(
                     id = s.structureId,
                     label = s.type.label.take(8).uppercase(),
                     gx = s.gx.toFloat(),
                     gz = s.gz.toFloat(),
                     massNormalized = mass,
-                    potentialDepth = (mass / 1.3f).coerceIn(0.25f, 1.0f)
+                    potentialDepth = (mass / 1.8f).coerceIn(0.15f, 1.0f)
                 )
             }
         }
         val peak = tiles.maxByOrNull { it.elevation } ?: return emptyList()
         return listOf(
-            GravityWell("well-core", "CORE", peak.gx.toFloat(), peak.gz.toFloat(), 0.7f, 0.6f)
+            GravityWell("well-core", "CORE", peak.gx.toFloat(), peak.gz.toFloat(), 0.7f * gScale, (0.6f * gScale).coerceIn(0.15f, 1.0f))
         )
     }
 }

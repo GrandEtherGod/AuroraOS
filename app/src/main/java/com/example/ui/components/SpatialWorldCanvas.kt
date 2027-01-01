@@ -158,6 +158,12 @@ fun SpatialWorldCanvas(
     showAtoms: Boolean = true,
     showCosmos: Boolean = true,
     showFluidTrails: Boolean = true,
+    heatmapMode: HeatmapMode = HeatmapMode.OFF,
+    showWormholes: Boolean = true,
+    selectedWormholeId: String? = null,
+    collapsedWormholeIds: Set<String> = emptySet(),
+    wormholeFidelityBoosts: Map<String, Float> = emptyMap(),
+    filterConfig: BioluminescentFilterConfig = BioluminescentFilterConfig(),
     modifier: Modifier = Modifier
 ) {
     val yawAnim = remember { Animatable(cameraPreset.targetYaw) }
@@ -174,6 +180,11 @@ fun SpatialWorldCanvas(
     var burstOrigin by remember { mutableStateOf<EmitterBurstOrigin?>(null) }
     var burstEpoch by remember { mutableIntStateOf(0) }
     val burstAnim = remember { Animatable(0f) }
+    val tickPulseAnim = remember { Animatable(0f) }
+    LaunchedEffect(world.tick) {
+        tickPulseAnim.snapTo(1f)
+        tickPulseAnim.animateTo(0f, tween(durationMillis = 680, easing = FastOutSlowInEasing))
+    }
     val animScope = rememberCoroutineScope()
 
     val cameraSpring = remember {
@@ -282,6 +293,23 @@ fun SpatialWorldCanvas(
     }
     val hierarchicalTopology = remember(world.tick, world.agents, world.recentMessages, protocolBindings) {
         computeHierarchicalClusters(world = world, bindings = protocolBindings)
+    }
+    val quantumWormholes = remember(
+        world.tick,
+        world.agents,
+        world.recentMessages,
+        hierarchicalTopology,
+        protocolBindings,
+        collapsedWormholeIds,
+        wormholeFidelityBoosts
+    ) {
+        computeQuantumWormholeLinks(
+            world = world,
+            topology = hierarchicalTopology,
+            bindings = protocolBindings,
+            collapsedOverrides = collapsedWormholeIds,
+            fidelityBoosts = wormholeFidelityBoosts
+        )
     }
     val realismSnapshot = remember(world.tick, world.epoch, world.structures.size, world.structures.sumOf { it.level }, world.metrics.healthIndex, realismBoostOffset) {
         computeWorldRealism(world = world, manualBoostOffset = realismBoostOffset)
@@ -710,6 +738,18 @@ fun SpatialWorldCanvas(
         }
 
         // 2a. Ground Transit Conduits & Sky-Bridges connecting neighboring built structures
+        if (heatmapMode != HeatmapMode.OFF) {
+            drawBiomeHeatmapOverlay(
+                world = world,
+                mode = heatmapMode,
+                project = ::project,
+                zoom = zoom,
+                pulse = pulse,
+                palette = p,
+                valuePaint = metricValuePaint
+            )
+        }
+
         drawInterStructureTransitLinks(
             structures = world.structures,
             tiles = world.tiles,
@@ -750,6 +790,7 @@ fun SpatialWorldCanvas(
                 project = ::project,
                 scale = baseTileSpan,
                 pulse = pulse,
+                tickPulse = tickPulseAnim.value,
                 palette = p
             )
         }
@@ -978,6 +1019,21 @@ fun SpatialWorldCanvas(
             )
         }
 
+        // 5d. Non-Local Quantum Entanglement Wormholes (ER=EPR Bridges)
+        if (showWormholes && quantumWormholes.isNotEmpty()) {
+            drawQuantumWormholeLinks(
+                links = quantumWormholes,
+                selectedLinkId = selectedWormholeId,
+                project = ::project,
+                scale = baseTileSpan,
+                pulse = pulse,
+                slowPhase = slowPhase,
+                enableHoloGlow = enableHoloGlow,
+                palette = p,
+                badgePaint = clusterBadgePaint
+            )
+        }
+
         // 6. Render Embodied Agent Avatars + Orbiting Cognitive Nodes + Live Gemini Thought Bubbles
         val sortedAgents = world.agents.sortedBy { depthOf(it.position.x, it.position.z) }
         val newestTraceId = cognitionTraces.firstOrNull()?.traceId
@@ -1150,6 +1206,16 @@ fun SpatialWorldCanvas(
                 palette = p
             )
         }
+        // 9. Customizable Bioluminescent Color Grading & Neon Reactive Particle Filters
+        drawBioluminescentGradeAndParticles(
+            width = w,
+            height = h,
+            world = world,
+            config = filterConfig,
+            pulse = pulse,
+            slowPhase = slowPhase,
+            tickPulse = tickPulseAnim.value
+        )
     }
 }
 

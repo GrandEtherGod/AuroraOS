@@ -379,6 +379,13 @@ fun AgentOsApp(vm: AgentOsViewModel) {
                             onToggleCosmicMirror = vm::toggleCosmicMirror,
                             onToggleInfiniteExpansion = vm::toggleInfiniteExpansion,
                             onTriggerMacroEvent = vm::triggerCosmicMacroEvent,
+                            snapshots = snapshots,
+                            onPreviewSnapshot = vm::previewSnapshot,
+                            onReinjectCausalityLoop = vm::reinjectCausalityLoop,
+                            onMeasureWormhole = vm::toggleWormholeMeasurement,
+                            onInjectWormholePulse = vm::injectNonLocalWormholePulse,
+                            onUpdateQuantumField = vm::updateQuantumFieldTuning,
+                            onResetQuantumDefaults = vm::resetQuantumFieldDefaults,
                             claims = claims
                         )
                         AppDestination.LEDGER -> LedgerProofScreen(

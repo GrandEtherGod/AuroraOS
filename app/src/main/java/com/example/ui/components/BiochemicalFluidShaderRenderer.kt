@@ -149,82 +149,133 @@ fun DrawScope.drawBiochemicalFluidLayer(
 }
 
 /**
+ * Computes a smooth, divergence-free 2-octave curl-like turbulence vector (vx, vz)
+ * from an analytic sinusoidal stream function ψ(x, z, t) so particle trails swirl
+ * organically without compressing or clumping artificially.
+ */
+private fun curlTurbulence(x: Float, z: Float, t: Float, amp: Float): Pair<Float, Float> {
+    // Octave 1 (large eddy) + Octave 2 (fine filament)
+    val k1 = 1.65f
+    val k2 = 3.25f
+    val vx1 = cos(z * k1 + t * 1.15f) * k1
+    val vz1 = -cos(x * k1 - t * 0.95f) * k1
+    val vx2 = cos(z * k2 - t * 1.85f + x * 0.9f) * (k2 * 0.32f)
+    val vz2 = -cos(x * k2 + t * 1.65f - z * 0.8f) * (k2 * 0.32f)
+    return ((vx1 + vx2) * amp * 0.085f) to ((vz1 + vz2) * amp * 0.085f)
+}
+
+/**
  * Draws luminous organic mutation particle trails behind evolving fauna lineages
- * and autonomous agents, visualizing adaptation, velocity, and genetic drift in 3D space.
+ * and autonomous agents with curl-noise fluid-dynamics turbulence and bioluminescent
+ * reactive pulsing synchronized to the ecosystem tick rate.
  */
 fun DrawScope.drawOrganicMutationTrails(
     world: WorldState,
     project: (Float, Float, Float) -> Offset,
     scale: Float,
     pulse: Float,
+    tickPulse: Float,
     palette: AgentOsPalette
 ) {
-    // 1. Evolving Fauna Organic Mutation Particle Trails
+    val fluidEnergy = (0.55f +
+        world.biosphere.chemistry.uvFlux * 0.55f +
+        world.universe.gravitationalStrain * 0.85f +
+        (world.metrics.entropy / 100f) * 0.45f
+        ).coerceIn(0.45f, 1.85f)
+    val tPhase = (world.tick % 1000L) * 0.22f + pulse * 2f * PI.toFloat()
+    val bioFlash = 1f + tickPulse * 0.72f
+
+    // 1. Evolving Fauna Organic Mutation Particle Trails with Curl-Noise Eddies
     world.biosphere.fauna.forEachIndexed { idx, creature ->
-        val trailIntensity = (0.35f + creature.mutations * 0.18f + (creature.generation - 1) * 0.14f)
-            .coerceIn(0.28f, 1.0f)
-        val hueCol = Color.hsl(((creature.dominantHueDeg % 360f) + 360f) % 360f, 0.9f, 0.65f)
+        val trailIntensity = (0.38f + creature.mutations * 0.16f + (creature.generation - 1) * 0.12f)
+            .coerceIn(0.30f, 1.0f)
+        val hueCol = Color.hsl(((creature.dominantHueDeg % 360f) + 360f) % 360f, 0.92f, (0.60f + tickPulse * 0.14f).coerceAtMost(0.88f))
         val speedMag = hypot(creature.vx, creature.vz).coerceAtLeast(0.03f)
         val backX = -creature.vx / speedMag
         val backZ = -creature.vz / speedMag
-        val perpX = -backZ
-        val perpZ = backX
-        val beads = if (creature.tier.rank >= 2 || creature.mutations > 0) 6 else 4
+        val beads = if (creature.tier.rank >= 2 || creature.mutations > 0) 8 else 5
 
         val ribbon = Path()
+        var advX = creature.x
+        var advZ = creature.z
         for (b in 0 until beads) {
             val f = b / beads.toFloat()
-            val wobble = sin(pulse * 4f * PI.toFloat() - f * 5.2f + idx * 0.8f) * 0.14f * (0.5f + f)
-            val wx = creature.x + backX * f * 0.72f + perpX * wobble
-            val wz = creature.z + backZ * f * 0.72f + perpZ * wobble
-            val wy = creature.y + sin(f * PI.toFloat()) * 0.08f
-            val pt = project(wx, wy, wz)
+            val (curlX, curlZ) = curlTurbulence(advX, advZ, tPhase + idx * 0.7f, fluidEnergy)
+            advX += backX * 0.13f + curlX * (0.45f + f * 1.15f)
+            advZ += backZ * 0.13f + curlZ * (0.45f + f * 1.15f)
+            val wy = creature.y + sin(f * PI.toFloat() + tickPulse * 1.2f) * 0.09f
+            val pt = project(advX, wy, advZ)
             if (b == 0) ribbon.moveTo(pt.x, pt.y) else ribbon.lineTo(pt.x, pt.y)
 
-            val fade = (1f - f) * trailIntensity
-            val r = ((scale * 0.055f) * (1f - f * 0.62f)).coerceAtLeast(1.4f)
-            drawCircle(color = hueCol.copy(alpha = fade * 0.55f), radius = r * 1.45f, center = pt)
-            drawCircle(color = Color.White.copy(alpha = fade * 0.68f), radius = r * 0.55f, center = pt)
+            val fade = ((1f - f) * trailIntensity * (0.82f + tickPulse * 0.35f)).coerceIn(0f, 1f)
+            val waveScale = 0.85f + 0.35f * sin(pulse * 4f * PI.toFloat() - f * 5.0f + idx)
+            val r = ((scale * 0.052f) * (1f - f * 0.56f) * waveScale * (1f + tickPulse * 0.30f)).coerceAtLeast(1.4f)
+            drawCircle(color = hueCol.copy(alpha = (fade * 0.52f).coerceAtMost(0.95f)), radius = r * 1.55f, center = pt)
+            drawCircle(color = Color.White.copy(alpha = (fade * 0.72f * bioFlash * 0.65f).coerceAtMost(1f)), radius = r * 0.52f, center = pt)
+
+            // Secondary vortex eddy ring on mutated / higher-tier organisms synced to tick pulse
+            if ((b == 2 || b == 5) && (creature.tier.rank >= 2 || creature.mutations >= 2)) {
+                drawCircle(
+                    color = hueCol.copy(alpha = (0.16f + tickPulse * 0.28f) * (1f - f * 0.5f)),
+                    radius = r * (2.2f + tickPulse * 0.9f),
+                    center = pt,
+                    style = Stroke(width = 1.0f)
+                )
+            }
         }
         drawPath(
             path = ribbon,
-            color = hueCol.copy(alpha = 0.28f * trailIntensity),
-            style = Stroke(width = 1.6f, cap = StrokeCap.Round)
+            color = hueCol.copy(alpha = (0.30f * trailIntensity + tickPulse * 0.22f).coerceAtMost(0.85f)),
+            style = Stroke(width = 1.5f + tickPulse * 1.1f, cap = StrokeCap.Round)
         )
     }
 
-    // 2. Autonomous Agent Double-Helix Mutation & Energy Wake Trails
+    // 2. Autonomous Agent Turbulent Double-Helix Mutation & Tick-Synced Energy Wake
     world.agents.forEachIndexed { idx, agent ->
         if (agent.lifecycle != AgentLifecycleState.RUNNING) return@forEachIndexed
         val dx = agent.targetPosition.x - agent.position.x
         val dz = agent.targetPosition.z - agent.position.z
         val dist = hypot(dx, dz)
-        if (dist < 0.25f) return@forEachIndexed
+        if (dist < 0.22f) return@forEachIndexed
 
         val backX = -dx / dist
         val backZ = -dz / dist
         val perpX = -backZ
         val perpZ = backX
         val accent = if (agent.aiDrivenCount > 0) palette.auroraAccent else palette.primary
-        val genBoost = (0.4f + agent.genome.mutationCount * 0.2f).coerceIn(0.4f, 1.0f)
+        val genBoost = (0.45f + agent.genome.mutationCount * 0.18f).coerceIn(0.45f, 1.0f)
 
-        for (step in 1..5) {
-            val f = step / 5f
-            val helixAngle = pulse * 2f * PI.toFloat() * 2f - f * 4.5f + idx
-            val spread = 0.14f * (1f - f * 0.4f)
+        var wx = agent.position.x
+        var wz = agent.position.z
+        for (step in 1..6) {
+            val f = step / 6f
+            val (curlX, curlZ) = curlTurbulence(wx, wz, tPhase * 1.1f + idx, fluidEnergy * 0.9f)
+            wx += backX * 0.16f + curlX * (0.4f + f)
+            wz += backZ * 0.16f + curlZ * (0.4f + f)
+            val helixAngle = pulse * 4f * PI.toFloat() - f * 4.8f + idx + tickPulse * 1.4f
+            val spread = (0.14f + tickPulse * 0.06f) * (1f - f * 0.35f)
             val aPt = project(
-                agent.position.x + backX * f * 0.85f + perpX * sin(helixAngle) * spread,
-                agent.position.y + 0.26f + cos(helixAngle) * 0.06f,
-                agent.position.z + backZ * f * 0.85f + perpZ * sin(helixAngle) * spread
+                wx + perpX * sin(helixAngle) * spread,
+                agent.position.y + 0.26f + cos(helixAngle) * 0.07f,
+                wz + perpZ * sin(helixAngle) * spread
             )
             val bPt = project(
-                agent.position.x + backX * f * 0.85f - perpX * sin(helixAngle) * spread,
-                agent.position.y + 0.26f - cos(helixAngle) * 0.06f,
-                agent.position.z + backZ * f * 0.85f - perpZ * sin(helixAngle) * spread
+                wx - perpX * sin(helixAngle) * spread,
+                agent.position.y + 0.26f - cos(helixAngle) * 0.07f,
+                wz - perpZ * sin(helixAngle) * spread
             )
-            val alpha = (1f - f) * 0.52f * genBoost
-            drawCircle(color = accent.copy(alpha = alpha), radius = (2.8f * (1f - f * 0.5f)).coerceAtLeast(1.2f), center = aPt)
-            drawCircle(color = palette.secondary.copy(alpha = alpha * 0.85f), radius = (2.4f * (1f - f * 0.5f)).coerceAtLeast(1.0f), center = bPt)
+            val alpha = ((1f - f) * (0.50f + tickPulse * 0.35f) * genBoost).coerceIn(0f, 1f)
+            val radBoost = 1f + tickPulse * 0.42f
+            drawCircle(color = accent.copy(alpha = alpha), radius = (2.8f * radBoost * (1f - f * 0.45f)).coerceAtLeast(1.2f), center = aPt)
+            drawCircle(color = palette.secondary.copy(alpha = (alpha * 0.88f).coerceAtMost(1f)), radius = (2.4f * radBoost * (1f - f * 0.45f)).coerceAtLeast(1.0f), center = bPt)
+            if (tickPulse > 0.25f) {
+                drawLine(
+                    color = Color.White.copy(alpha = alpha * tickPulse * 0.55f),
+                    start = aPt,
+                    end = bPt,
+                    strokeWidth = 0.9f
+                )
+            }
         }
     }
 }
