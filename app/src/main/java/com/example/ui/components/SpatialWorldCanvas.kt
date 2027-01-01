@@ -2,6 +2,9 @@ package com.example.ui.components
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.Build
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -16,8 +19,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -42,6 +47,7 @@ import com.example.model.GeminiCognitionTrace
 import com.example.model.MeridianNode
 import com.example.model.MeridianNodeId
 import com.example.model.MutationType
+import com.example.model.ProtocolBinding
 import com.example.model.SelectionTargetType
 import com.example.model.StructureType
 import com.example.model.TileBiome
@@ -70,6 +76,7 @@ import com.example.ui.theme.ThermalCoral
 import com.example.ui.theme.VioletCouncil
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -89,10 +96,24 @@ enum class CameraOrbitPreset(
     WIDE("WIDE", -0.68f, 0.46f, 0.78f)
 }
 
+enum class EmitterLayer(val label: String) {
+    FLOW("FLOW"),
+    SYNAPSE("SYNAPSE"),
+    SPORES("SPORES")
+}
+
 private data class PickablePoint(
     val type: SelectionTargetType,
     val id: String,
     val screen: Offset
+)
+
+private data class EmitterBurstOrigin(
+    val wx: Float,
+    val wy: Float,
+    val wz: Float,
+    val color: Color,
+    val cascadeAll: Boolean
 )
 
 private fun quadPoint(p0: Offset, p1: Offset, p2: Offset, t: Float): Offset {
@@ -118,6 +139,13 @@ fun SpatialWorldCanvas(
     cameraResetNonce: Int = 0,
     cognitionTraces: List<GeminiCognitionTrace> = emptyList(),
     cleanBuyerFace: Boolean = false,
+    enabledEmitters: Set<EmitterLayer> = EmitterLayer.entries.toSet(),
+    pulseBurstNonce: Int = 0,
+    showMetricsOverlay: Boolean = true,
+    protocolBindings: List<ProtocolBinding> = emptyList(),
+    enableDof: Boolean = true,
+    enableHoloGlow: Boolean = true,
+    showClusters: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var yawRad by remember { mutableFloatStateOf(cameraPreset.targetYaw) }
@@ -126,6 +154,10 @@ fun SpatialWorldCanvas(
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
     var isUserDragging by remember { mutableStateOf(false) }
+    var burstOrigin by remember { mutableStateOf<EmitterBurstOrigin?>(null) }
+    var burstEpoch by remember { mutableIntStateOf(0) }
+    val burstAnim = remember { Animatable(0f) }
+    val animScope = rememberCoroutineScope()
 
     // Smooth camera glide when preset or reset button is tapped
     LaunchedEffect(cameraPreset, cameraResetNonce) {
@@ -201,6 +233,38 @@ fun SpatialWorldCanvas(
             textSize = 20f
         }
     }
+    val metricLabelPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.LEFT
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            color = android.graphics.Color.parseColor("#94A3B8")
+            textSize = 14f
+        }
+    }
+    val metricValuePaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.RIGHT
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            color = android.graphics.Color.parseColor("#F1F5F9")
+            textSize = 15f
+        }
+    }
+    val clusterBadgePaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            color = android.graphics.Color.parseColor("#29E2F8")
+            textSize = 14f
+        }
+    }
+    val holoCache: Any? = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            HoloShaderCache()
+        } else null
+    }
+    val hierarchicalTopology = remember(world.tick, world.agents, world.recentMessages, protocolBindings) {
+        computeHierarchicalClusters(world = world, bindings = protocolBindings)
+    }
 
     val pickableBuffer = remember { mutableListOf<PickablePoint>() }
 
@@ -216,11 +280,47 @@ fun SpatialWorldCanvas(
     }
 
     val p = AgentOsTheme.palette
+
+    // Trigger cascade bioluminescent pulse burst when the user presses PULSE in viewport HUD
+    LaunchedEffect(pulseBurstNonce) {
+        if (pulseBurstNonce <= 0) return@LaunchedEffect
+        val targetAgent = if (selectedType == SelectionTargetType.AGENT) {
+            world.agents.firstOrNull { it.agentId == selectedId }
+        } else null
+        val commons = world.meridian.nodes.firstOrNull { it.nodeId == MeridianNodeId.COMMONS }
+        burstOrigin = when {
+            targetAgent != null -> EmitterBurstOrigin(
+                wx = targetAgent.position.x,
+                wy = targetAgent.position.y + 0.45f,
+                wz = targetAgent.position.z,
+                color = p.primary,
+                cascadeAll = true
+            )
+            commons != null -> EmitterBurstOrigin(
+                wx = commons.nodeId.gx.toFloat(),
+                wy = 1.25f,
+                wz = commons.nodeId.gz.toFloat(),
+                color = p.tertiary,
+                cascadeAll = true
+            )
+            else -> EmitterBurstOrigin(
+                wx = (world.gridSize - 1) * 0.5f,
+                wy = 0.8f,
+                wz = (world.gridSize - 1) * 0.5f,
+                color = p.primary,
+                cascadeAll = true
+            )
+        }
+        burstEpoch++
+        burstAnim.snapTo(0f)
+        burstAnim.animateTo(1f, animationSpec = tween(durationMillis = 1250, easing = FastOutSlowInEasing))
+    }
+
     Canvas(
         modifier = modifier
             .fillMaxSize()
             .semantics {
-                contentDescription = "Interactive 3D AgentOS autonomous world visualizer showing ${world.agents.size} embodied agents, ${world.structures.size} structures, raycast pathfinding lines, live construction deformation, cognitive thought bubbles, and 5 Meridian energy nodes."
+                contentDescription = "Interactive 3D AgentOS autonomous world visualizer showing ${world.agents.size} embodied agents, ${world.structures.size} structures, bioluminescent particle emitter layers, raycast pathfinding lines, live construction deformation, cognitive thought bubbles, and 5 Meridian energy nodes."
             }
             .pointerInput(Unit) {
                 detectTransformGestures { _, pan, gestureZoom, _ ->
@@ -241,6 +341,40 @@ fun SpatialWorldCanvas(
                         .minByOrNull { it.second }
                         ?.first
                     if (hit != null) {
+                        val tappedAgent = if (hit.type == SelectionTargetType.AGENT) {
+                            world.agents.firstOrNull { it.agentId == hit.id }
+                        } else null
+                        val tappedStruct = if (hit.type == SelectionTargetType.STRUCTURE) {
+                            world.structures.firstOrNull { it.structureId == hit.id }
+                        } else null
+                        if (tappedAgent != null) {
+                            burstOrigin = EmitterBurstOrigin(
+                                wx = tappedAgent.position.x,
+                                wy = tappedAgent.position.y + 0.45f,
+                                wz = tappedAgent.position.z,
+                                color = roleColor(tappedAgent.role, p),
+                                cascadeAll = false
+                            )
+                            burstEpoch++
+                            animScope.launch {
+                                burstAnim.snapTo(0f)
+                                burstAnim.animateTo(1f, tween(980, easing = FastOutSlowInEasing))
+                            }
+                        } else if (tappedStruct != null) {
+                            val tileElev = world.tiles.firstOrNull { it.gx == tappedStruct.gx && it.gz == tappedStruct.gz }?.elevation ?: 0.5f
+                            burstOrigin = EmitterBurstOrigin(
+                                wx = tappedStruct.gx.toFloat(),
+                                wy = tileElev + 0.55f,
+                                wz = tappedStruct.gz.toFloat(),
+                                color = structureColor(tappedStruct.type, p),
+                                cascadeAll = false
+                            )
+                            burstEpoch++
+                            animScope.launch {
+                                burstAnim.snapTo(0f)
+                                burstAnim.animateTo(1f, tween(980, easing = FastOutSlowInEasing))
+                            }
+                        }
                         onSelect(hit.type, hit.id)
                     } else {
                         onSelect(SelectionTargetType.NONE, null)
@@ -479,19 +613,20 @@ fun SpatialWorldCanvas(
             }
         }
 
-        // 4. Spatial IPC Message Arcs + Traveling Glowing Data Packets
-        val activeMsgs = world.recentMessages.filter { it.ttlTicks > 0 }.take(6)
-        activeMsgs.forEachIndexed { idx, msg ->
-            val src = project(msg.origin.x, msg.origin.y + 0.48f, msg.origin.z)
-            val phase = (pulse + idx * 0.19f) % 1f
-            val waveR = baseTileSpan * (0.55f + phase * 2.15f)
-            val arcColor = if (msg.sourceIsGemini) VioletCouncil else CyanSignal
-            drawCircle(
-                color = arcColor.copy(alpha = (1f - phase) * 0.42f),
-                radius = waveR,
-                center = src,
-                style = Stroke(width = 1.6f)
-            )
+        // 4. Spatial IPC Message Arcs + Traveling Glowing Data Packets (SYNAPSE emitter layer)
+        if (EmitterLayer.SYNAPSE in enabledEmitters) {
+            val activeMsgs = world.recentMessages.filter { it.ttlTicks > 0 }.take(6)
+            activeMsgs.forEachIndexed { idx, msg ->
+                val src = project(msg.origin.x, msg.origin.y + 0.48f, msg.origin.z)
+                val phase = (pulse + idx * 0.19f) % 1f
+                val waveR = baseTileSpan * (0.55f + phase * 2.15f)
+                val arcColor = if (msg.sourceIsGemini) p.auroraAccent else p.primary
+                drawCircle(
+                    color = arcColor.copy(alpha = (1f - phase) * 0.46f),
+                    radius = waveR,
+                    center = src,
+                    style = Stroke(width = 1.6f)
+                )
 
             val peer = msg.recipientId?.let { rid -> world.agents.firstOrNull { it.agentId == rid } }
                 ?: world.agents.firstOrNull {
@@ -505,6 +640,16 @@ fun SpatialWorldCanvas(
                     moveTo(src.x, src.y)
                     quadraticTo(mid.x, mid.y, dst.x, dst.y)
                 }
+                if (enableHoloGlow) {
+                    drawHolographicLinkGlow(
+                        path = arcPath,
+                        colorA = arcColor,
+                        colorB = if (msg.sourceIsGemini) p.primary else p.secondary,
+                        start = src,
+                        end = dst,
+                        emphasized = msg.sourceIsGemini
+                    )
+                }
                 drawPath(
                     path = arcPath,
                     color = arcColor.copy(alpha = if (msg.sourceIsGemini) 0.72f else 0.44f),
@@ -515,9 +660,20 @@ fun SpatialWorldCanvas(
                     )
                 )
                 val pktPos = quadPoint(src, mid, dst, phase)
-                drawCircle(color = arcColor.copy(alpha = 0.42f), radius = (baseTileSpan * 0.14f).coerceAtLeast(4.5f), center = pktPos)
-                drawCircle(color = Color.White, radius = (baseTileSpan * 0.06f).coerceAtLeast(2.2f), center = pktPos)
+                // Bioluminescent synaptic comet tail
+                for (tail in 1..3) {
+                    val tf = (phase - tail * 0.045f + 1f) % 1f
+                    val tp = quadPoint(src, mid, dst, tf)
+                    drawCircle(
+                        color = arcColor.copy(alpha = (0.48f - tail * 0.12f).coerceAtLeast(0.08f)),
+                        radius = (baseTileSpan * (0.09f - tail * 0.016f)).coerceAtLeast(1.8f),
+                        center = tp
+                    )
+                }
+                drawCircle(color = arcColor.copy(alpha = 0.48f), radius = (baseTileSpan * 0.16f).coerceAtLeast(5.2f), center = pktPos)
+                drawCircle(color = Color.White, radius = (baseTileSpan * 0.065f).coerceAtLeast(2.4f), center = pktPos)
             }
+        }
         }
 
         // 5. Render 5 Canonical Meridian Common-Space Nodes, Holographic Pillars & Energy Particle Streams
@@ -577,9 +733,81 @@ fun SpatialWorldCanvas(
             }
         }
 
+        // 5b. Bioluminescent Multi-Agent Energy Flow Emitters + Ambient Rising Spores
+        val burstProgressVal = burstAnim.value
+        val cascadeActive = burstOrigin?.cascadeAll == true && burstProgressVal > 0.01f && burstProgressVal < 0.99f
+        val cascadeBoost = if (cascadeActive) 1f + (1f - burstProgressVal) * 1.15f else 1f
+        if (EmitterLayer.FLOW in enabledEmitters) {
+            drawBioluminescentFlowEmitters(
+                world = world,
+                selectedAgentId = if (selectedType == SelectionTargetType.AGENT) selectedId else null,
+                project = ::project,
+                scale = baseTileSpan,
+                pulse = pulse,
+                slowPhase = slowPhase,
+                cascadeBoost = cascadeBoost,
+                killSwitchActive = killSwitchActive,
+                isReplaying = isReplaying,
+                palette = p
+            )
+        }
+        if (EmitterLayer.SPORES in enabledEmitters) {
+            drawBioluminescentAmbientSpores(
+                world = world,
+                project = ::project,
+                scale = baseTileSpan,
+                pulse = pulse,
+                slowPhase = slowPhase,
+                killSwitchActive = killSwitchActive,
+                isReplaying = isReplaying,
+                palette = p
+            )
+        }
+
+        // 5c. Automated Hierarchical Subnetwork Clustering Layer
+        if (showClusters) {
+            drawHierarchicalClusters(
+                topology = hierarchicalTopology,
+                agentsById = world.agents.associateBy { it.agentId },
+                project = ::project,
+                scale = baseTileSpan,
+                pulse = pulse,
+                slowPhase = slowPhase,
+                enableHoloGlow = enableHoloGlow,
+                palette = p,
+                badgePaint = clusterBadgePaint
+            )
+        }
+
         // 6. Render Embodied Agent Avatars + Orbiting Cognitive Nodes + Live Gemini Thought Bubbles
         val sortedAgents = world.agents.sortedBy { depthOf(it.position.x, it.position.z) }
         val newestTraceId = cognitionTraces.firstOrNull()?.traceId
+        val focusedAgent = if (selectedType == SelectionTargetType.AGENT) {
+            world.agents.firstOrNull { it.agentId == selectedId }
+        } else null
+        val focalDepth = if (focusedAgent != null) {
+            depthOf(focusedAgent.position.x, focusedAgent.position.z)
+        } else 0f
+        val activeMsgCountByAgent = mutableMapOf<String, Int>()
+        world.recentMessages.forEach { msg ->
+            if (msg.ttlTicks > 0) {
+                activeMsgCountByAgent[msg.senderId] = (activeMsgCountByAgent[msg.senderId] ?: 0) + 1
+                msg.recipientId?.let { rid ->
+                    activeMsgCountByAgent[rid] = (activeMsgCountByAgent[rid] ?: 0) + 1
+                }
+            }
+        }
+        val activeBindingsCountByAgent = mutableMapOf<String, Int>()
+        val bindingPacketsByAgent = mutableMapOf<String, Int>()
+        protocolBindings.forEach { b ->
+            if (b.enabled) {
+                activeBindingsCountByAgent[b.sourceNodeId] = (activeBindingsCountByAgent[b.sourceNodeId] ?: 0) + 1
+                activeBindingsCountByAgent[b.targetNodeId] = (activeBindingsCountByAgent[b.targetNodeId] ?: 0) + 1
+                bindingPacketsByAgent[b.sourceNodeId] = (bindingPacketsByAgent[b.sourceNodeId] ?: 0) + b.packetsSent
+                bindingPacketsByAgent[b.targetNodeId] = (bindingPacketsByAgent[b.targetNodeId] ?: 0) + b.packetsSent
+            }
+        }
+
         sortedAgents.forEach { agent ->
             val screenAnchor = project(agent.position.x, agent.position.y + 0.26f, agent.position.z)
             pickableBuffer += PickablePoint(SelectionTargetType.AGENT, agent.agentId, screenAnchor)
@@ -591,6 +819,13 @@ fun SpatialWorldCanvas(
                     agentTrace.traceId == newestTraceId ||
                     isSelected
                 )
+
+            val agentDofBlur = if (enableDof && !isSelected) {
+                computeDofBlurFactor(
+                    entityDepth = depthOf(agent.position.x, agent.position.z),
+                    focalDepth = focalDepth
+                )
+            } else 0f
 
             drawAgentAvatar(
                 agent = agent,
@@ -606,6 +841,96 @@ fun SpatialWorldCanvas(
                 agentTrace = agentTrace,
                 showThoughtBubble = showThoughtBubble,
                 cleanBuyerFace = cleanBuyerFace,
+                palette = p,
+                enableHoloGlow = enableHoloGlow,
+                dofBlur = agentDofBlur,
+                holoCache = holoCache
+            )
+
+            // 6b. Real-Time Multi-Agent Node Metrics Overlay (CPU %, Packet Throughput, Energy Consumption)
+            if (showMetricsOverlay && (zoom >= 0.72f || isSelected)) {
+                val groundPt = project(agent.position.x, agent.position.y, agent.position.z)
+                val isRunning = agent.lifecycle == AgentLifecycleState.RUNNING && !killSwitchActive
+                val isStreaming = isThinking || agentTrace?.status == CognitionTraceStatus.STREAMING
+                val distToTarget = hypot(agent.targetPosition.x - agent.position.x, agent.targetPosition.z - agent.position.z)
+                val tokenRatio = if (agent.tokenBudget > 0) {
+                    (agent.tokensUsed.toFloat() / agent.tokenBudget.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+                val activeBuild = activeConstructionMuts.any { it.actorAgentId == agent.agentId }
+                val wave = sin(pulse * 2f * PI.toFloat() + agent.codename.hashCode()) * 0.5f + 0.5f
+
+                val cpuPercent = if (!isRunning) {
+                    if (agent.lifecycle == AgentLifecycleState.QUARANTINED) 6 else 0
+                } else {
+                    val base = 18f + tokenRatio * 34f + (distToTarget.coerceAtMost(3f) / 3f) * 18f
+                    val capLoad = agent.capabilities.size * 2.8f
+                    val boost = (if (isStreaming) 24f else 0f) + (if (activeBuild) 14f else 0f)
+                    (base + capLoad + boost + wave * 5.5f).coerceIn(4f, 99f).roundToInt()
+                }
+
+                val liveMsgs = activeMsgCountByAgent[agent.agentId] ?: 0
+                val boundLinks = activeBindingsCountByAgent[agent.agentId] ?: 0
+                val totalBoundPkts = bindingPacketsByAgent[agent.agentId] ?: 0
+                val pktPerSec = if (!isRunning) {
+                    0f
+                } else {
+                    (liveMsgs * 3.4f + boundLinks * 2.1f + (totalBoundPkts.coerceAtMost(40) * 0.18f) + (if (isStreaming) 8.5f else 0f) + wave * 1.4f)
+                        .coerceIn(0.4f, 99.9f)
+                }
+
+                val energyDrawPerTick = if (!isRunning) {
+                    if (agent.lifecycle == AgentLifecycleState.HIBERNATING) 0.4f else 0f
+                } else {
+                    val moveDraw = distToTarget.coerceAtMost(3f) * 0.9f
+                    val capDraw = agent.capabilities.size * 0.42f
+                    val computeDraw = (if (isStreaming) 2.6f else 0f) + (if (activeBuild) 1.8f else 0f)
+                    val entropyFactor = (world.metrics.entropy / 100f) * 1.2f
+                    (1.1f + moveDraw + capDraw + computeDraw + entropyFactor + wave * 0.35f).coerceIn(0.5f, 18.0f)
+                }
+
+                drawAgentMetricsOverlay(
+                    anchorTop = Offset(groundPt.x, groundPt.y + (baseTileSpan * 0.24f).coerceAtLeast(10f)),
+                    canvasWidth = w,
+                    canvasHeight = h,
+                    cpuPercent = cpuPercent,
+                    pktPerSec = pktPerSec,
+                    energyDraw = energyDrawPerTick,
+                    accent = when {
+                        killSwitchActive || agent.refusingChanneling -> p.error
+                        isStreaming -> p.auroraAccent
+                        else -> roleColor(agent.role, p)
+                    },
+                    isSelected = isSelected,
+                    palette = p,
+                    labelPaint = metricLabelPaint,
+                    valuePaint = metricValuePaint
+                )
+            }
+        }
+
+        // 7. Interactive Tap / Cascade-Pulse Shockwave & Bioluminescent Spark Emitter Bursts
+        val origin = burstOrigin
+        if (origin != null && burstProgressVal > 0.005f && burstProgressVal < 0.995f) {
+            val anchor = project(origin.wx, origin.wy, origin.wz)
+            drawInteractiveBurstLayer(
+                center = anchor,
+                progress = burstProgressVal,
+                epoch = burstEpoch,
+                scale = baseTileSpan,
+                primaryColor = if (killSwitchActive) p.error else origin.color,
+                secondaryColor = if (isReplaying) p.tertiary else p.primary,
+                cascadeAll = origin.cascadeAll
+            )
+        }
+
+        // 8. Depth-of-Field Post-Processing (Atmospheric Haze, Bokeh Discs, Aperture Vignette)
+        if (enableDof) {
+            drawDofPostProcess(
+                width = w,
+                height = h,
+                zoom = zoom,
+                slowPhase = slowPhase,
+                pulse = pulse,
                 palette = p
             )
         }
@@ -963,7 +1288,10 @@ private fun DrawScope.drawAgentAvatar(
     agentTrace: GeminiCognitionTrace?,
     showThoughtBubble: Boolean,
     cleanBuyerFace: Boolean,
-    palette: AgentOsPalette
+    palette: AgentOsPalette,
+    enableHoloGlow: Boolean = true,
+    dofBlur: Float = 0f,
+    holoCache: Any? = null
 ) {
     val color = when (agent.lifecycle) {
         AgentLifecycleState.RUNNING -> roleColor(agent.role, palette)
@@ -1031,8 +1359,22 @@ private fun DrawScope.drawAgentAvatar(
         drawCircle(color = ringColor.copy(alpha = if (isLiveStreaming) (1f - pulse) * 0.90f else 0.95f), radius = scale * ringScale, center = head, style = Stroke(width = if (isLiveStreaming) 3.2f else 2.4f))
     }
 
-    drawLine(color = color.copy(alpha = 0.60f), start = ground, end = head, strokeWidth = 2.0f)
-    drawCircle(color = color.copy(alpha = 0.42f), radius = (scale * 0.29f).coerceAtLeast(9f), center = head)
+    drawLine(color = color.copy(alpha = (0.60f - dofBlur * 0.22f).coerceAtLeast(0.24f)), start = ground, end = head, strokeWidth = 2.0f)
+    if (enableHoloGlow) {
+        drawHolographicNodeGlow(
+            center = head,
+            baseRadius = (scale * 0.28f).coerceAtLeast(9f),
+            pulse = pulse,
+            slowPhase = slowPhase,
+            dofBlur = dofBlur,
+            primaryColor = color,
+            secondaryColor = if (isLiveStreaming) palette.auroraAccent else palette.primary,
+            tertiaryColor = palette.tertiary,
+            holoCache = holoCache
+        )
+    } else {
+        drawCircle(color = color.copy(alpha = 0.42f), radius = (scale * 0.29f).coerceAtLeast(9f), center = head)
+    }
     drawCircle(
         brush = Brush.radialGradient(colors = listOf(Color.White, color), center = Offset(head.x - 2f, head.y - 2f), radius = scale * 0.22f),
         radius = (scale * 0.19f).coerceAtLeast(6f),
@@ -1154,3 +1496,394 @@ private fun DrawScope.drawFloatingBadge(
         drawLine(color = accent, start = Offset(barLeft, barTop), end = Offset(barLeft + barWidth * energyFraction, barTop), strokeWidth = 3f, cap = StrokeCap.Round)
     }
 }
+
+private fun DrawScope.drawAgentMetricsOverlay(
+    anchorTop: Offset,
+    canvasWidth: Float,
+    canvasHeight: Float,
+    cpuPercent: Int,
+    pktPerSec: Float,
+    energyDraw: Float,
+    accent: Color,
+    isSelected: Boolean,
+    palette: AgentOsPalette,
+    labelPaint: Paint,
+    valuePaint: Paint
+) {
+    val cardW = if (isSelected) 152f else 136f
+    val rowH = 19f
+    val padX = 10f
+    val padY = 8f
+    val cardH = padY * 2f + rowH * 3f
+
+    val left = (anchorTop.x - cardW * 0.5f).coerceIn(12f, (canvasWidth - cardW - 12f).coerceAtLeast(12f))
+    val top = (anchorTop.y + 8f).coerceIn(80f, (canvasHeight - cardH - 140f).coerceAtLeast(80f))
+
+    // Hairline tether connecting avatar ground anchor to metrics HUD card
+    val cardAnchorX = (left + cardW * 0.5f).coerceIn(left + 12f, left + cardW - 12f)
+    if (top > anchorTop.y - 4f) {
+        drawLine(
+            color = accent.copy(alpha = if (isSelected) 0.72f else 0.42f),
+            start = anchorTop,
+            end = Offset(cardAnchorX, top),
+            strokeWidth = 1.2f
+        )
+        drawCircle(color = accent, radius = 2.6f, center = Offset(cardAnchorX, top))
+    }
+
+    // Translucent frosted deep-indigo card backing + specular border
+    drawRoundRect(
+        color = palette.surfaceOverlay.copy(alpha = if (isSelected) 0.92f else 0.80f),
+        topLeft = Offset(left, top),
+        size = Size(cardW, cardH),
+        cornerRadius = CornerRadius(10f, 10f)
+    )
+    drawRoundRect(
+        brush = Brush.horizontalGradient(
+            colors = listOf(
+                accent.copy(alpha = if (isSelected) 0.92f else 0.62f),
+                palette.borderSpecEnd.copy(alpha = if (isSelected) 0.75f else 0.35f)
+            ),
+            startX = left,
+            endX = left + cardW
+        ),
+        topLeft = Offset(left, top),
+        size = Size(cardW, cardH),
+        cornerRadius = CornerRadius(10f, 10f),
+        style = Stroke(width = if (isSelected) 1.8f else 1.1f)
+    )
+
+    data class MetricRow(val key: String, val valueText: String, val fraction: Float, val tint: Color)
+
+    val cpuColor = when {
+        cpuPercent >= 80 -> palette.error
+        cpuPercent >= 55 -> palette.tertiary
+        else -> palette.primary
+    }
+    val pktColor = palette.auroraAccent
+    val pwrColor = when {
+        energyDraw >= 7.0f -> palette.error
+        energyDraw >= 4.0f -> palette.tertiary
+        else -> palette.secondary
+    }
+
+    val rows = listOf(
+        MetricRow("CPU", "$cpuPercent%", (cpuPercent / 100f).coerceIn(0f, 1f), cpuColor),
+        MetricRow("PKT", "${"%.1f".format(pktPerSec)}/s", (pktPerSec / 30f).coerceIn(0f, 1f), pktColor),
+        MetricRow("PWR", "${"%.1f".format(energyDraw)}u", (energyDraw / 10f).coerceIn(0f, 1f), pwrColor)
+    )
+
+    rows.forEachIndexed { idx, row ->
+        val ry = top + padY + idx * rowH
+        val baseline = ry + 11.5f
+        labelPaint.color = palette.textMuted.toArgb()
+        valuePaint.color = row.tint.toArgb()
+        drawContext.canvas.nativeCanvas.drawText(row.key, left + padX, baseline, labelPaint)
+        drawContext.canvas.nativeCanvas.drawText(row.valueText, left + cardW - padX, baseline, valuePaint)
+
+        // Micro utilization bar directly under each row text
+        val barLeft = left + padX
+        val barRight = left + cardW - padX
+        val barY = ry + 15.5f
+        drawLine(
+            color = palette.gridLine.copy(alpha = 0.45f),
+            start = Offset(barLeft, barY),
+            end = Offset(barRight, barY),
+            strokeWidth = 2.4f,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = row.tint.copy(alpha = 0.92f),
+            start = Offset(barLeft, barY),
+            end = Offset(barLeft + (barRight - barLeft) * row.fraction.coerceAtLeast(0.04f), barY),
+            strokeWidth = 2.4f,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+private fun DrawScope.drawBioluminescentFlowEmitters(
+    world: WorldState,
+    selectedAgentId: String?,
+    project: (Float, Float, Float) -> Offset,
+    scale: Float,
+    pulse: Float,
+    slowPhase: Float,
+    cascadeBoost: Float,
+    killSwitchActive: Boolean,
+    isReplaying: Boolean,
+    palette: AgentOsPalette
+) {
+    val running = world.agents.filter { it.lifecycle == AgentLifecycleState.RUNNING }
+    if (running.isEmpty()) return
+
+    val commons = world.meridian.nodes.firstOrNull { it.nodeId == MeridianNodeId.COMMONS }
+    val commonsElev = commons?.let { cn ->
+        world.tiles.firstOrNull { it.gx == cn.nodeId.gx && it.gz == cn.nodeId.gz }?.elevation ?: 0.5f
+    } ?: 0.5f
+    val commonsAnchor = commons?.let { project(it.nodeId.gx.toFloat(), commonsElev + 1.05f, it.nodeId.gz.toFloat()) }
+
+    fun emitCometFilament(
+        start: Offset,
+        end: Offset,
+        arcLift: Float,
+        tint: Color,
+        secondaryTint: Color,
+        phaseOffset: Float,
+        emphasized: Boolean,
+        packetCount: Int
+    ) {
+        val mid = Offset(
+            x = (start.x + end.x) * 0.5f,
+            y = minOf(start.y, end.y) - arcLift
+        )
+        val path = Path().apply {
+            moveTo(start.x, start.y)
+            quadraticTo(mid.x, mid.y, end.x, end.y)
+        }
+        val baseAlpha = (if (emphasized) 0.52f else 0.22f) * cascadeBoost.coerceAtMost(1.6f)
+        // Outer luminous ribbon halo
+        drawPath(
+            path = path,
+            color = tint.copy(alpha = (baseAlpha * 0.42f).coerceAtMost(0.55f)),
+            style = Stroke(width = (if (emphasized) 6.5f else 3.8f) * cascadeBoost.coerceAtMost(1.4f), cap = StrokeCap.Round)
+        )
+        // Inner core energy filament
+        drawPath(
+            path = path,
+            brush = Brush.linearGradient(
+                colors = listOf(tint.copy(alpha = baseAlpha.coerceAtMost(0.85f)), secondaryTint.copy(alpha = baseAlpha.coerceAtMost(0.85f))),
+                start = start,
+                end = end
+            ),
+            style = Stroke(
+                width = if (emphasized) 2.2f else 1.25f,
+                cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), -(pulse * 48f + phaseOffset * 32f))
+            )
+        )
+
+        // Multi-harmonic bioluminescent comet particles with fading trails
+        for (pkt in 0 until packetCount) {
+            val t = (pulse + phaseOffset + pkt.toFloat() / packetCount) % 1f
+            val pt = quadPoint(start, mid, end, t)
+            for (tail in 1..3) {
+                val tf = (t - tail * 0.042f + 1f) % 1f
+                val tp = quadPoint(start, mid, end, tf)
+                drawCircle(
+                    color = tint.copy(alpha = ((0.52f - tail * 0.13f) * cascadeBoost).coerceIn(0.06f, 0.7f)),
+                    radius = (scale * (if (emphasized) 0.095f else 0.065f) * (1f - tail * 0.18f)).coerceAtLeast(1.4f),
+                    center = tp
+                )
+            }
+            val bloomR = (scale * (if (emphasized) 0.19f else 0.13f) * cascadeBoost.coerceAtMost(1.45f)).coerceAtLeast(4.5f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(tint.copy(alpha = 0.65f), Color.Transparent),
+                    center = pt,
+                    radius = bloomR
+                ),
+                radius = bloomR,
+                center = pt
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.94f),
+                radius = (scale * (if (emphasized) 0.068f else 0.048f)).coerceAtLeast(1.9f),
+                center = pt
+            )
+        }
+    }
+
+    // Layer A1: Multi-agent proximity bioluminescent energy bridges
+    val maxPairDist = 5.4f
+    for (i in running.indices) {
+        val a = running[i]
+        for (j in i + 1 until running.size) {
+            val b = running[j]
+            val dist = hypot(a.position.x - b.position.x, a.position.z - b.position.z)
+            val isLinkedToSelected = a.agentId == selectedAgentId || b.agentId == selectedAgentId
+            if (dist <= maxPairDist || isLinkedToSelected) {
+                val start = project(a.position.x, a.position.y + 0.42f, a.position.z)
+                val end = project(b.position.x, b.position.y + 0.42f, b.position.z)
+                val tintA = when {
+                    killSwitchActive -> palette.error
+                    isReplaying -> palette.tertiary
+                    else -> roleColor(a.role, palette)
+                }
+                val tintB = when {
+                    killSwitchActive -> palette.tertiary
+                    isReplaying -> palette.primary
+                    else -> roleColor(b.role, palette)
+                }
+                val lift = scale * (0.65f + (dist * 0.14f).coerceAtMost(0.95f)) + sin(slowPhase * 2f * PI.toFloat() + i + j) * 4f
+                emitCometFilament(
+                    start = start,
+                    end = end,
+                    arcLift = lift,
+                    tint = tintA,
+                    secondaryTint = tintB,
+                    phaseOffset = (i * 0.27f + j * 0.13f) % 1f,
+                    emphasized = isLinkedToSelected,
+                    packetCount = if (isLinkedToSelected || cascadeBoost > 1.2f) 3 else 2
+                )
+            }
+        }
+    }
+
+    // Layer A2: Meridian Commons → Agent nourishment streams
+    if (commonsAnchor != null) {
+        running.forEachIndexed { idx, agent ->
+            val emphasized = agent.agentId == selectedAgentId
+            val target = project(agent.position.x, agent.position.y + 0.46f, agent.position.z)
+            val streamColor = when {
+                killSwitchActive -> palette.error
+                isReplaying -> palette.tertiary
+                else -> palette.secondary
+            }
+            emitCometFilament(
+                start = commonsAnchor,
+                end = target,
+                arcLift = scale * (0.9f + (idx % 2) * 0.28f),
+                tint = streamColor,
+                secondaryTint = roleColor(agent.role, palette),
+                phaseOffset = (idx * 0.19f + 0.1f) % 1f,
+                emphasized = emphasized,
+                packetCount = if (emphasized) 2 else 1
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawBioluminescentAmbientSpores(
+    world: WorldState,
+    project: (Float, Float, Float) -> Offset,
+    scale: Float,
+    pulse: Float,
+    slowPhase: Float,
+    killSwitchActive: Boolean,
+    isReplaying: Boolean,
+    palette: AgentOsPalette
+) {
+    // Rising helical biosphere spores from fertile tiles, active structures, and running agents
+    val fertileTiles = world.tiles.filter {
+        it.biome == TileBiome.CRYSTAL_VEIN || it.biome == TileBiome.MEADOW || it.floraDensity >= 0.48f
+    }
+    fertileTiles.take(14).forEachIndexed { idx, tile ->
+        val life = (slowPhase * 1.4f + idx * 0.17f) % 1f
+        val fade = sin(life * PI.toFloat()).coerceIn(0f, 1f)
+        val swirl = (life * 2f * PI.toFloat()) + idx * 1.1f
+        val wx = tile.gx + cos(swirl) * 0.18f
+        val wz = tile.gz + sin(swirl) * 0.18f
+        val wy = tile.elevation + 0.15f + life * 1.65f
+        val pt = project(wx, wy, wz)
+        val sporeColor = when {
+            killSwitchActive -> palette.error
+            isReplaying -> palette.tertiary
+            tile.biome == TileBiome.CRYSTAL_VEIN -> palette.auroraAccent
+            idx % 3 == 0 -> palette.primary
+            else -> palette.secondary
+        }
+        val haloR = (scale * 0.13f * (0.55f + fade * 0.55f)).coerceAtLeast(3.5f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(sporeColor.copy(alpha = fade * 0.55f), Color.Transparent),
+                center = pt,
+                radius = haloR
+            ),
+            radius = haloR,
+            center = pt
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = fade * 0.78f),
+            radius = (scale * 0.032f).coerceAtLeast(1.3f),
+            center = pt
+        )
+    }
+
+    // Active agent aura wisps drifting upward smoothly
+    world.agents.filter { it.lifecycle == AgentLifecycleState.RUNNING }.forEachIndexed { idx, agent ->
+        for (m in 0 until 2) {
+            val life = (pulse * 0.9f + idx * 0.23f + m * 0.5f) % 1f
+            val fade = sin(life * PI.toFloat()).coerceIn(0f, 1f)
+            val ang = life * 4f * PI.toFloat() + idx + m * PI.toFloat()
+            val pt = project(
+                agent.position.x + cos(ang) * 0.22f,
+                agent.position.y + 0.2f + life * 1.25f,
+                agent.position.z + sin(ang) * 0.22f
+            )
+            val tint = if (killSwitchActive) palette.error else roleColor(agent.role, palette)
+            drawCircle(
+                color = tint.copy(alpha = fade * 0.52f),
+                radius = (scale * 0.055f).coerceAtLeast(2.0f),
+                center = pt
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = fade * 0.8f),
+                radius = (scale * 0.025f).coerceAtLeast(1.1f),
+                center = pt
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawInteractiveBurstLayer(
+    center: Offset,
+    progress: Float,
+    epoch: Int,
+    scale: Float,
+    primaryColor: Color,
+    secondaryColor: Color,
+    cascadeAll: Boolean
+) {
+    val fade = (1f - progress).coerceIn(0f, 1f)
+    val maxRing = scale * (if (cascadeAll) 4.4f else 2.5f)
+
+    // Dual staggered expanding bioluminescent shockwave rings
+    drawCircle(
+        color = primaryColor.copy(alpha = fade * 0.72f),
+        radius = scale * 0.3f + maxRing * progress,
+        center = center,
+        style = Stroke(width = (3.4f * fade + 1.0f))
+    )
+    if (progress > 0.14f) {
+        val p2 = ((progress - 0.14f) / 0.86f).coerceIn(0f, 1f)
+        val f2 = 1f - p2
+        drawCircle(
+            color = secondaryColor.copy(alpha = f2 * 0.58f),
+            radius = scale * 0.2f + maxRing * 0.88f * p2,
+            center = center,
+            style = Stroke(width = (2.4f * f2 + 0.8f))
+        )
+    }
+
+    // Radial velocity-streaked glowing sparks
+    val sparkCount = if (cascadeAll) 16 else 10
+    val seed = (epoch * 0.73f) % (2f * PI.toFloat())
+    for (i in 0 until sparkCount) {
+        val angle = seed + (i.toFloat() / sparkCount) * 2f * PI.toFloat() + sin((i + epoch) * 1.9f) * 0.18f
+        val speedFactor = 0.68f + ((i * 37) % 10) * 0.055f
+        val dist = maxRing * 0.92f * progress * speedFactor
+        val tailDist = (dist - scale * 0.42f * fade).coerceAtLeast(0f)
+        val head = Offset(center.x + cos(angle) * dist, center.y + sin(angle) * dist * 0.72f)
+        val tail = Offset(center.x + cos(angle) * tailDist, center.y + sin(angle) * tailDist * 0.72f)
+        val sparkTint = if (i % 2 == 0) primaryColor else secondaryColor
+        drawLine(
+            color = sparkTint.copy(alpha = fade * 0.86f),
+            start = tail,
+            end = head,
+            strokeWidth = (2.8f * fade + 0.8f),
+            cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = sparkTint.copy(alpha = fade * 0.42f),
+            radius = (5.5f * fade + 1.5f),
+            center = head
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = fade * 0.95f),
+            radius = (2.2f * fade + 0.6f),
+            center = head
+        )
+    }
+}
+

@@ -69,7 +69,9 @@ import com.example.model.AgentManifest
 import com.example.model.GeminiCognitionState
 import com.example.model.SelectionTargetType
 import com.example.model.WorldStructure
+import com.example.ui.components.AgentBehaviorProfilerDialog
 import com.example.ui.components.CameraOrbitPreset
+import com.example.ui.components.EmitterLayer
 import com.example.ui.components.GeminiTelemetryFeedSheet
 import com.example.ui.components.HudPanel
 import com.example.ui.components.SpatialWorldCanvas
@@ -77,6 +79,7 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.lifecycleColor
 import com.example.ui.components.roleColor
 import com.example.ui.components.structureColor
+import com.example.ui.theme.AgentOsTheme
 import com.example.ui.theme.BioEmerald
 import com.example.ui.theme.CyanSignal
 import com.example.ui.theme.GridLine
@@ -107,15 +110,28 @@ fun WorldDeckScreen(
     onSelectCognitionFilter: (String?) -> Unit,
     onClearCognitionTraces: () -> Unit,
     onSpeakText: (String) -> Unit,
+    onToggleAiAutonomy: (Boolean) -> Unit = {},
+    onCopied: (String) -> Unit = {},
     claims: List<com.example.model.ClaimLedgerEntry>,
     modifier: Modifier = Modifier
 ) {
     val world = uiState.displayedWorld
     var showTelemetrySheet by remember { mutableStateOf(false) }
+    var profiledAgentId by remember { mutableStateOf<String?>(null) }
     var autoOrbit by remember { mutableStateOf(true) }
     var showLabels by remember { mutableStateOf(true) }
     var cameraPreset by remember { mutableStateOf(CameraOrbitPreset.ISO) }
     var cameraResetNonce by remember { mutableIntStateOf(0) }
+    var enabledEmitters by remember { mutableStateOf(EmitterLayer.entries.toSet()) }
+    var pulseBurstNonce by remember { mutableIntStateOf(0) }
+    var showMetricsOverlay by remember { mutableStateOf(true) }
+    var enableDof by remember { mutableStateOf(true) }
+    var enableHoloGlow by remember { mutableStateOf(true) }
+    var showClusters by remember { mutableStateOf(true) }
+    val p = AgentOsTheme.palette
+    val subnetCount = remember(world.tick, world.agents, world.recentMessages, uiState.protocolBindings) {
+        com.example.ui.components.computeHierarchicalClusters(world, uiState.protocolBindings).subnetworks.size
+    }
     val selectedAgent = if (uiState.selectionType == SelectionTargetType.AGENT) {
         world.agents.firstOrNull { it.agentId == uiState.selectedId }
     } else null
@@ -141,6 +157,13 @@ fun WorldDeckScreen(
             cameraResetNonce = cameraResetNonce,
             cognitionTraces = uiState.cognitionTraces,
             cleanBuyerFace = uiState.isCleanBuyerFace,
+            enabledEmitters = enabledEmitters,
+            pulseBurstNonce = pulseBurstNonce,
+            showMetricsOverlay = showMetricsOverlay,
+            protocolBindings = uiState.protocolBindings,
+            enableDof = enableDof,
+            enableHoloGlow = enableHoloGlow,
+            showClusters = showClusters,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -240,6 +263,13 @@ fun WorldDeckScreen(
                     text = "GATE C5: SHUT",
                     accent = ThermalCoral
                 )
+                if (showClusters) {
+                    StatusPill(
+                        text = "$subnetCount SUBNETS",
+                        accent = p.auroraAccent,
+                        showDot = true
+                    )
+                }
             }
 
             if (!uiState.lastRefusalAlert.isNullOrBlank()) {
@@ -449,6 +479,7 @@ fun WorldDeckScreen(
                         cleanBuyerFace = uiState.isCleanBuyerFace,
                         roleReadings = roleReadings,
                         onClose = { onSelect(SelectionTargetType.NONE, null) },
+                        onOpenProfiler = { profiledAgentId = selectedAgent.agentId },
                         onAskGemini = { onAskGemini(selectedAgent.agentId) },
                         onVerifyProof = onJumpToLedger,
                         onToggleHibernate = {
@@ -501,9 +532,9 @@ fun WorldDeckScreen(
                     }
                 }
                 Surface(
-                    color = ObsidianOverlay,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, GridLine.copy(alpha = 0.65f)),
+                    color = p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, p.gridLine.copy(alpha = 0.65f)),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clickable {
@@ -517,9 +548,210 @@ fun WorldDeckScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Reset 3D camera", tint = TextPrimary, modifier = Modifier.size(13.dp))
-                        Text("RESET", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+                        Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Reset 3D camera", tint = p.textPrimary, modifier = Modifier.size(13.dp))
+                        Text("RESET", style = MaterialTheme.typography.labelSmall, color = p.textPrimary)
                     }
+                }
+
+                // Divider spacer separating camera presets from bioluminescent emitter layers
+                Spacer(Modifier.width(4.dp))
+
+                EmitterLayer.entries.forEach { layer ->
+                    val on = layer in enabledEmitters
+                    val layerAccent = when (layer) {
+                        EmitterLayer.FLOW -> p.secondary
+                        EmitterLayer.SYNAPSE -> p.auroraAccent
+                        EmitterLayer.SPORES -> p.primary
+                    }
+                    Surface(
+                        color = if (on) layerAccent.copy(alpha = 0.22f) else p.surfaceOverlay,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (on) layerAccent.copy(alpha = 0.78f) else p.gridLine.copy(alpha = 0.5f)
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable {
+                                enabledEmitters = if (on) enabledEmitters - layer else enabledEmitters + layer
+                            }
+                            .testTag("emitter_toggle_${layer.name.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(if (on) layerAccent else p.textDim)
+                            )
+                            Text(
+                                text = layer.label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (on) layerAccent else p.textMuted
+                            )
+                        }
+                    }
+                }
+
+                // Interactive Cascade Energy Pulse Trigger
+                Surface(
+                    color = p.tertiary.copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, p.tertiary.copy(alpha = 0.8f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { pulseBurstNonce++ }
+                        .testTag("emitter_pulse_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Emit bioluminescent cascade pulse",
+                            tint = p.tertiary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "PULSE",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = p.tertiary
+                        )
+                    }
+                }
+
+                // Autonomous Firebase AI Logic Gemini Loop Toggle
+                val aiOn = uiState.aiAutonomyEnabled
+                Surface(
+                    color = if (aiOn) p.auroraAccent.copy(alpha = 0.26f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (aiOn) p.auroraAccent else p.gridLine.copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { onToggleAiAutonomy(!aiOn) }
+                        .testTag("world_auto_ai_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Psychology,
+                            contentDescription = if (aiOn) "Pause autonomous AI agents" else "Enable autonomous AI agents",
+                            tint = if (aiOn) p.auroraAccent else p.textMuted,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (aiOn) "AUTO AI · ON" else "AUTO AI",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (aiOn) p.auroraAccent else p.textMuted
+                        )
+                    }
+                }
+
+                // Real-Time 3D Node Metrics Overlay Toggle (CPU / PKT / PWR)
+                Surface(
+                    color = if (showMetricsOverlay) p.primary.copy(alpha = 0.24f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (showMetricsOverlay) p.primary else p.gridLine.copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showMetricsOverlay = !showMetricsOverlay }
+                        .testTag("world_metrics_overlay_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Speed,
+                            contentDescription = if (showMetricsOverlay) "Hide 3D node metrics overlay" else "Show 3D node metrics overlay",
+                            tint = if (showMetricsOverlay) p.primary else p.textMuted,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (showMetricsOverlay) "METRICS · ON" else "METRICS",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (showMetricsOverlay) p.primary else p.textMuted
+                        )
+                    }
+                }
+
+                // Depth-of-Field Post-Processing Toggle
+                Surface(
+                    color = if (enableDof) p.secondary.copy(alpha = 0.22f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (enableDof) p.secondary else p.gridLine.copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { enableDof = !enableDof }
+                        .testTag("world_dof_toggle")
+                ) {
+                    Text(
+                        text = if (enableDof) "DOF · ON" else "DOF",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (enableDof) p.secondary else p.textMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+
+                // Holographic Glow Shaders Toggle
+                Surface(
+                    color = if (enableHoloGlow) p.auroraAccent.copy(alpha = 0.22f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (enableHoloGlow) p.auroraAccent else p.gridLine.copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { enableHoloGlow = !enableHoloGlow }
+                        .testTag("world_holo_glow_toggle")
+                ) {
+                    Text(
+                        text = if (enableHoloGlow) "HOLO · ON" else "HOLO",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (enableHoloGlow) p.auroraAccent else p.textMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+
+                // Hierarchical Subnetwork Clustering Toggle
+                Surface(
+                    color = if (showClusters) p.tertiary.copy(alpha = 0.22f) else p.surfaceOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (showClusters) p.tertiary else p.gridLine.copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showClusters = !showClusters }
+                        .testTag("world_clusters_toggle")
+                ) {
+                    Text(
+                        text = if (showClusters) "CLUSTERS ($subnetCount)" else "CLUSTERS",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (showClusters) p.tertiary else p.textMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
                 }
             }
 
@@ -700,6 +932,25 @@ fun WorldDeckScreen(
                 onDismiss = { showTelemetrySheet = false }
             )
         }
+
+        val profiledAgent = profiledAgentId?.let { id -> world.agents.firstOrNull { it.agentId == id } }
+        if (profiledAgent != null) {
+            AgentBehaviorProfilerDialog(
+                agent = profiledAgent,
+                world = world,
+                traces = uiState.cognitionTraces,
+                claims = claims,
+                protocolBindings = uiState.protocolBindings,
+                isThinking = thinkingCodename == profiledAgent.codename,
+                killSwitchActive = uiState.safety.killSwitchActive,
+                isReplaying = uiState.isReplaying,
+                cleanBuyerFace = uiState.isCleanBuyerFace,
+                onRunGemini = { agentId -> onAskGemini(agentId) },
+                onSpeakText = onSpeakText,
+                onCopied = onCopied,
+                onDismiss = { profiledAgentId = null }
+            )
+        }
     }
 }
 
@@ -726,6 +977,7 @@ private fun AgentInspectorCard(
     cleanBuyerFace: Boolean,
     roleReadings: List<String>,
     onClose: () -> Unit,
+    onOpenProfiler: () -> Unit,
     onAskGemini: () -> Unit,
     onVerifyProof: () -> Unit,
     onToggleHibernate: () -> Unit
@@ -820,12 +1072,21 @@ private fun AgentInspectorCard(
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(
+                    onClick = onOpenProfiler,
+                    border = BorderStroke(1.dp, CyanSignal.copy(alpha = 0.78f)),
+                    modifier = Modifier.weight(1.1f).testTag("inspector_profile_button")
+                ) {
+                    Icon(Icons.Rounded.Psychology, contentDescription = null, tint = CyanSignal, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("Profile", style = MaterialTheme.typography.labelSmall, color = CyanSignal)
+                }
+                OutlinedButton(
                     onClick = onToggleHibernate,
                     border = BorderStroke(1.dp, GridLine),
                     modifier = Modifier.weight(1f).testTag("inspector_hibernate_button")
                 ) {
                     Text(
-                        text = if (agent.lifecycle == AgentLifecycleState.RUNNING) "Hibernate" else "Resume",
+                        text = if (agent.lifecycle == AgentLifecycleState.RUNNING) "Sleep" else "Wake",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextPrimary
                     )
@@ -833,7 +1094,7 @@ private fun AgentInspectorCard(
                 OutlinedButton(
                     onClick = onVerifyProof,
                     border = BorderStroke(1.dp, BioEmerald.copy(alpha = 0.65f)),
-                    modifier = Modifier.weight(1f).testTag("inspector_verify_proof_button")
+                    modifier = Modifier.weight(0.95f).testTag("inspector_verify_proof_button")
                 ) {
                     Text("Proof", style = MaterialTheme.typography.labelSmall, color = BioEmerald)
                 }
@@ -844,10 +1105,10 @@ private fun AgentInspectorCard(
                         containerColor = VioletCouncil.copy(alpha = 0.2f),
                         contentColor = VioletCouncil
                     ),
-                    modifier = Modifier.weight(1f).testTag("inspector_gemini_button")
+                    modifier = Modifier.weight(0.9f).testTag("inspector_gemini_button")
                 ) {
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(3.dp))
+                    Spacer(Modifier.width(2.dp))
                     Text("AI", style = MaterialTheme.typography.labelSmall)
                 }
             }

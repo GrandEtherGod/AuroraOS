@@ -373,6 +373,8 @@ fun AgentOsApp(vm: AgentOsViewModel) {
                             onSelectCognitionFilter = vm::setCognitionAgentFilter,
                             onClearCognitionTraces = vm::clearCognitionTraces,
                             onSpeakText = vm::speakText,
+                            onToggleAiAutonomy = vm::toggleAiAutonomy,
+                            onCopied = vm::showMessage,
                             claims = claims
                         )
                         AppDestination.LEDGER -> LedgerProofScreen(
@@ -421,6 +423,16 @@ fun AgentOsApp(vm: AgentOsViewModel) {
                             uiState = uiState,
                             onSelectSection = vm::setBlueprintSection,
                             onToggleSpecialist = vm::toggleSpecialistActivation,
+                            onToggleAiAutonomy = vm::toggleAiAutonomy,
+                            onSpawnAgent = vm::spawnAgent,
+                            onSetAgentLifecycle = vm::setAgentLifecycle,
+                            onSetAgentRole = vm::setAgentRole,
+                            onToggleAgentCapability = vm::toggleAgentCapability,
+                            onAddBinding = vm::addProtocolBinding,
+                            onUpdateBinding = vm::updateProtocolBinding,
+                            onDeleteBinding = vm::deleteProtocolBinding,
+                            onFireBinding = vm::fireProtocolBinding,
+                            onTriggerGeminiForAgent = vm::triggerGeminiThink,
                             onCopied = vm::showMessage
                         )
                     }

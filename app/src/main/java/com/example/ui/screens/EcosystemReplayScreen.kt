@@ -191,127 +191,26 @@ fun EcosystemReplayScreen(
             }
         }
 
-        // Time-Travel Scrubber & Room Snapshot Studio
+        // Time-Travel Scrubber & Room Snapshot Timeline Playback Studio
         item {
             SectionHeader(
                 title = "Time-Travel Snapshot Studio",
                 subtitle = "${snapshots.size} deterministic checkpoints persisted in Room"
             )
             Spacer(Modifier.height(8.dp))
-            HudPanel(
-                borderColor = if (uiState.isReplaying) SolarAmber else GridLine,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = onSaveSnapshot,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = BioEmerald,
-                                contentColor = ObsidianVoid
-                            ),
-                            modifier = Modifier.weight(1f).testTag("save_snapshot_button")
-                        ) {
-                            Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Save Snapshot", style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(
-                            onClick = onResetWorld,
-                            border = BorderStroke(1.dp, GridLine),
-                            modifier = Modifier.testTag("reset_world_button")
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Genesis", color = TextPrimary, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Auto-checkpoint every 12 ticks",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted
-                        )
-                        Switch(
-                            checked = uiState.autoCheckpointEnabled,
-                            onCheckedChange = onToggleAutoCheckpoint,
-                            colors = SwitchDefaults.colors(checkedTrackColor = CyanSignal)
-                        )
-                    }
-
-                    if (snapshots.size >= 2) {
-                        val ordered = snapshots.sortedBy { it.tick }
-                        val activeIdx = if (uiState.isReplaying) {
-                            ordered.indexOfFirst { it.label == uiState.replaySnapshotLabel }.coerceAtLeast(0)
-                        } else ordered.lastIndex
-
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = if (uiState.isReplaying) "SCRUBBING TICK ${world.tick}" else "LIVE TIMELINE (TICK ${world.tick})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (uiState.isReplaying) SolarAmber else CyanSignal
-                                )
-                                Text(
-                                    text = "T${ordered.first().tick} → T${ordered.last().tick}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextMuted
-                                )
-                            }
-                            Slider(
-                                value = activeIdx.toFloat(),
-                                onValueChange = { idx ->
-                                    val target = ordered[idx.toInt().coerceIn(0, ordered.lastIndex)]
-                                    onPreviewSnapshot(target)
-                                },
-                                valueRange = 0f..ordered.lastIndex.toFloat(),
-                                steps = (ordered.size - 2).coerceAtLeast(0),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = if (uiState.isReplaying) SolarAmber else CyanSignal,
-                                    activeTrackColor = if (uiState.isReplaying) SolarAmber else CyanSignal
-                                ),
-                                modifier = Modifier.testTag("time_travel_scrubber")
-                            )
-                        }
-                    }
-
-                    if (uiState.isReplaying) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = onRestoreReplay,
-                                colors = ButtonDefaults.buttonColors(containerColor = SolarAmber, contentColor = ObsidianVoid),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Restore Checkpoint", style = MaterialTheme.typography.labelMedium)
-                            }
-                            OutlinedButton(
-                                onClick = onExitReplay,
-                                border = BorderStroke(1.dp, GridLine),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Return Live", color = TextPrimary, style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-                }
-            }
+            com.example.ui.components.TimeTravelTimelineCard(
+                snapshots = snapshots,
+                currentWorldTick = world.tick,
+                isReplaying = uiState.isReplaying,
+                replaySnapshotLabel = uiState.replaySnapshotLabel,
+                autoCheckpointEnabled = uiState.autoCheckpointEnabled,
+                onSaveSnapshot = onSaveSnapshot,
+                onResetWorld = onResetWorld,
+                onToggleAutoCheckpoint = onToggleAutoCheckpoint,
+                onPreviewSnapshot = onPreviewSnapshot,
+                onRestoreReplay = onRestoreReplay,
+                onExitReplay = onExitReplay
+            )
         }
 
         // Saved Snapshots list

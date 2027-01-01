@@ -139,6 +139,18 @@ data class SpatialMessage(
     val sourceIsGemini: Boolean = false
 )
 
+data class ProtocolBinding(
+    val bindingId: String,
+    val sourceNodeId: String,
+    val targetNodeId: String,
+    val channel: MessageChannel,
+    val intent: MessageIntent,
+    val label: String,
+    val enabled: Boolean = true,
+    val priority: Int = 2,
+    val packetsSent: Int = 0
+)
+
 data class WorldMutationEvent(
     val eventId: String,
     val tick: Long,

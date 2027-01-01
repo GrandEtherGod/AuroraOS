@@ -42,8 +42,16 @@ import androidx.compose.ui.unit.dp
 import com.example.data.AuroraCatalog
 import com.example.data.BlueprintCatalog
 import com.example.data.WorldStateCodec
+import com.example.model.AgentCapability
+import com.example.model.AgentLifecycleState
+import com.example.model.AgentRole
 import com.example.model.ClaimLabel
+import com.example.model.GeminiCognitionState
+import com.example.model.MessageChannel
+import com.example.model.MessageIntent
+import com.example.model.ProtocolBinding
 import com.example.model.VocabularyFirewall
+import com.example.ui.components.ArchitectureTopologyEditor
 import com.example.ui.components.CodeSchemaCard
 import com.example.ui.components.HudPanel
 import com.example.ui.components.SectionHeader
@@ -66,15 +74,25 @@ fun BlueprintExplorerScreen(
     uiState: AgentOsUiState,
     onSelectSection: (Int) -> Unit,
     onToggleSpecialist: (Int) -> Unit,
+    onToggleAiAutonomy: (Boolean) -> Unit,
+    onSpawnAgent: (AgentRole) -> Unit,
+    onSetAgentLifecycle: (String, AgentLifecycleState) -> Unit,
+    onSetAgentRole: (String, AgentRole) -> Unit,
+    onToggleAgentCapability: (String, AgentCapability) -> Unit,
+    onAddBinding: (String, String, MessageChannel, MessageIntent, String) -> Unit,
+    onUpdateBinding: (ProtocolBinding) -> Unit,
+    onDeleteBinding: (String) -> Unit,
+    onFireBinding: (String) -> Unit,
+    onTriggerGeminiForAgent: (String?, String?) -> Unit,
     onCopied: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val clean = uiState.isCleanBuyerFace
     val sections = remember(clean) {
         if (clean) {
-            listOf("Canon & Limits", "Systems & Spiral", "Phase 0–6 & Gates", "Schemas")
+            listOf("Live Topology", "Canon & Limits", "Systems & Spiral", "Phase 0–6 & Gates", "Schemas")
         } else {
-            listOf("Canon & Limits", "Systems & Spiral", "72-Pool & Tree", "Phase 0–6 & Gates", "Schemas")
+            listOf("Live Topology", "Canon & Limits", "Systems & Spiral", "72-Pool & Tree", "Phase 0–6 & Gates", "Schemas")
         }
     }
     val activeTab = uiState.activeBlueprintSection.coerceIn(0, sections.lastIndex)
@@ -132,6 +150,30 @@ fun BlueprintExplorerScreen(
         }
 
         when (activeSectionKey) {
+            "Live Topology" -> {
+                item {
+                    ArchitectureTopologyEditor(
+                        world = uiState.displayedWorld,
+                        bindings = uiState.protocolBindings,
+                        aiAutonomyEnabled = uiState.aiAutonomyEnabled,
+                        isGeminiThinking = uiState.geminiState is GeminiCognitionState.Thinking,
+                        cleanBuyerFace = clean,
+                        observerOnlyMode = uiState.observerOnlyMode,
+                        onToggleAiAutonomy = onToggleAiAutonomy,
+                        onSpawnAgent = onSpawnAgent,
+                        onSetAgentLifecycle = onSetAgentLifecycle,
+                        onSetAgentRole = onSetAgentRole,
+                        onToggleAgentCapability = onToggleAgentCapability,
+                        onAddBinding = onAddBinding,
+                        onUpdateBinding = onUpdateBinding,
+                        onDeleteBinding = onDeleteBinding,
+                        onFireBinding = onFireBinding,
+                        onTriggerGeminiForAgent = onTriggerGeminiForAgent,
+                        onCopied = onCopied
+                    )
+                }
+            }
+
             "Canon & Limits" -> {
                 item {
                     HudPanel(borderColor = SolarAmber.copy(alpha = 0.7f), modifier = Modifier.fillMaxWidth()) {

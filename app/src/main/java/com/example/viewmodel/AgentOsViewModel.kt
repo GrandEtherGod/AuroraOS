@@ -18,6 +18,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import com.example.model.AgentCapability
 import com.example.model.AgentLifecycleState
+import com.example.model.AgentManifest
 import com.example.model.AgentRole
 import com.example.model.AppDestination
 import com.example.model.ChronicleEntry
@@ -28,9 +29,14 @@ import com.example.model.CognitionTraceStatus
 import com.example.model.GeminiCognitionState
 import com.example.model.GeminiCognitionTrace
 import com.example.model.MeridianNodeId
+import com.example.model.MessageChannel
+import com.example.model.MessageIntent
 import com.example.model.ProofBundle
+import com.example.model.ProtocolBinding
 import com.example.model.SafetyState
 import com.example.model.SelectionTargetType
+import com.example.model.SpatialMessage
+import com.example.model.Vec3
 import com.example.model.VerificationResult
 import com.example.model.VocabularyFirewall
 import com.example.model.WorldState
@@ -83,6 +89,9 @@ data class AgentOsUiState(
     // Live Gemini cognition telemetry feed
     val cognitionTraces: List<GeminiCognitionTrace> = emptyList(),
     val selectedCognitionAgentFilter: String? = null,
+    // Interactive architecture blueprint topology & autonomous AI loop
+    val protocolBindings: List<ProtocolBinding> = emptyList(),
+    val aiAutonomyEnabled: Boolean = false,
     // Firebase Auth + Cloud Firestore sync state
     val cloudSync: CloudSyncState = CloudSyncState()
 ) {
@@ -105,9 +114,12 @@ class AgentOsViewModel(
     private val voiceController = VoiceReadoutController(application)
     private val epochRng = Random(7711L)
 
+    private val initialWorld = engine.createInitialWorld()
+
     private val _uiState = MutableStateFlow(
         AgentOsUiState(
-            liveWorld = engine.createInitialWorld(),
+            liveWorld = initialWorld,
+            protocolBindings = defaultProtocolBindings(initialWorld.agents),
             cloudSync = CloudSyncState(
                 userId = currentUserId,
                 userEmail = userEmail,
@@ -133,6 +145,8 @@ class AgentOsViewModel(
     private var latestCloudSnapshots: List<CloudWorldSnapshot> = emptyList()
     private var simulationJob: Job? = null
     private var geminiJob: Job? = null
+    private var aiAutonomyJob: Job? = null
+    private var aiRoundRobinIndex = 0
     private var chronicleJob: Job? = null
     private var cloudSyncJobs: MutableList<Job> = mutableListOf()
     private var lastAutoCouncilTick = 0L
@@ -371,10 +385,12 @@ class AgentOsViewModel(
         if (willActivate && refuseIfObserverOnly("Engage Emergency Kill-Switch Veto")) return
         if (willActivate) {
             geminiJob?.cancel()
+            aiAutonomyJob?.cancel()
             _uiState.update {
                 it.copy(
                     safety = it.safety.copy(killSwitchActive = true, throttledNow = false),
                     autoCouncilEnabled = false,
+                    aiAutonomyEnabled = false,
                     geminiState = GeminiCognitionState.Idle,
                     statusBanner = "Emergency Kill-Switch ENGAGED — all agents frozen."
                 )
@@ -415,6 +431,19 @@ class AgentOsViewModel(
         }
     }
 
+    fun setAgentRole(agentId: String, role: AgentRole) {
+        if (refuseIfObserverOnly("Reassign $agentId role → ${role.label}")) return
+        _uiState.update { current ->
+            val updatedAgents = current.liveWorld.agents.map { a ->
+                if (a.agentId == agentId) a.copy(role = role, version = a.version + 1) else a
+            }
+            current.copy(
+                liveWorld = current.liveWorld.copy(agents = updatedAgents),
+                statusBanner = "Reassigned $agentId role → ${role.label}"
+            )
+        }
+    }
+
     fun spawnAgent(role: AgentRole) {
         if (refuseIfObserverOnly("Force spawn ${role.label} inhabitant")) return
         if (_uiState.value.safety.killSwitchActive) {
@@ -424,13 +453,243 @@ class AgentOsViewModel(
         _uiState.update { current ->
             val updated = engine.spawnAgent(current.liveWorld, role)
             val spawned = updated.agents.lastOrNull()
+            val addedBindings = if (spawned != null) {
+                listOf(
+                    ProtocolBinding(
+                        bindingId = "bnd-${spawned.agentId}-ai",
+                        sourceNodeId = "sys-ai",
+                        targetNodeId = spawned.agentId,
+                        channel = MessageChannel.DIRECT,
+                        intent = MessageIntent.GEMINI_PLAN,
+                        label = "AI Logic → ${spawned.codename}",
+                        enabled = true,
+                        priority = 1
+                    ),
+                    ProtocolBinding(
+                        bindingId = "bnd-${spawned.agentId}-ipc",
+                        sourceNodeId = spawned.agentId,
+                        targetNodeId = "sys-ipc",
+                        channel = MessageChannel.BROADCAST,
+                        intent = MessageIntent.HEARTBEAT,
+                        label = "${spawned.codename} → IPC Bus",
+                        enabled = true,
+                        priority = 2
+                    )
+                )
+            } else emptyList()
             current.copy(
                 liveWorld = updated,
+                protocolBindings = current.protocolBindings + addedBindings,
                 selectionType = SelectionTargetType.AGENT,
                 selectedId = spawned?.agentId,
                 statusBanner = "Spawned ${spawned?.codename ?: role.label} (conserved pool draw)"
             )
         }
+    }
+
+    // ==================== ARCHITECTURE TOPOLOGY & PROTOCOL BINDINGS ====================
+
+    fun addProtocolBinding(
+        sourceId: String,
+        targetId: String,
+        channel: MessageChannel,
+        intent: MessageIntent,
+        label: String
+    ) {
+        if (sourceId == targetId) return
+        val newBinding = ProtocolBinding(
+            bindingId = "bnd-${System.currentTimeMillis()}-${Random.nextInt(100, 999)}",
+            sourceNodeId = sourceId,
+            targetNodeId = targetId,
+            channel = channel,
+            intent = intent,
+            label = label.ifBlank { "$sourceId → $targetId" },
+            enabled = true,
+            priority = 2
+        )
+        _uiState.update { current ->
+            current.copy(
+                protocolBindings = listOf(newBinding) + current.protocolBindings,
+                statusBanner = "Bound ${channel.label} (${intent.label}): $sourceId → $targetId"
+            )
+        }
+    }
+
+    fun updateProtocolBinding(updated: ProtocolBinding) {
+        _uiState.update { current ->
+            current.copy(
+                protocolBindings = current.protocolBindings.map { b ->
+                    if (b.bindingId == updated.bindingId) updated else b
+                }
+            )
+        }
+    }
+
+    fun deleteProtocolBinding(bindingId: String) {
+        _uiState.update { current ->
+            current.copy(
+                protocolBindings = current.protocolBindings.filterNot { it.bindingId == bindingId },
+                statusBanner = "Removed protocol binding."
+            )
+        }
+    }
+
+    fun fireProtocolBinding(bindingId: String) {
+        val current = _uiState.value
+        if (current.safety.killSwitchActive) {
+            _uiState.update { it.copy(statusBanner = "Kill-Switch active — IPC packet blocked.") }
+            return
+        }
+        val binding = current.protocolBindings.firstOrNull { it.bindingId == bindingId } ?: return
+        val sourceAgent = current.liveWorld.agents.firstOrNull { it.agentId == binding.sourceNodeId }
+        val targetAgent = current.liveWorld.agents.firstOrNull { it.agentId == binding.targetNodeId }
+        val fallbackSender = sourceAgent
+            ?: current.liveWorld.agents.firstOrNull { it.lifecycle == AgentLifecycleState.RUNNING }
+            ?: return
+
+        val msg = SpatialMessage(
+            messageId = "msg-bnd-${System.currentTimeMillis()}-${Random.nextInt(100, 999)}",
+            tick = current.liveWorld.tick,
+            senderId = binding.sourceNodeId,
+            senderCodename = sourceAgent?.codename ?: binding.sourceNodeId.removePrefix("sys-").uppercase(),
+            recipientId = targetAgent?.agentId ?: binding.targetNodeId,
+            channel = binding.channel,
+            origin = sourceAgent?.position ?: Vec3(4.5f, 0.5f, 4.5f),
+            radius = if (binding.channel == MessageChannel.BROADCAST) 10f else 5.5f,
+            intent = binding.intent,
+            payload = "[${binding.label}] ${binding.channel.label}/${binding.intent.label} packet dispatched (P${binding.priority})",
+            ttlTicks = 14,
+            sourceIsGemini = binding.sourceNodeId == "sys-ai" || binding.targetNodeId == "sys-ai"
+        )
+
+        _uiState.update { state ->
+            val updatedBindings = state.protocolBindings.map { b ->
+                if (b.bindingId == bindingId) b.copy(packetsSent = b.packetsSent + 1) else b
+            }
+            val updatedMsgs = (listOf(msg) + state.liveWorld.recentMessages).take(40)
+            state.copy(
+                liveWorld = state.liveWorld.copy(recentMessages = updatedMsgs),
+                protocolBindings = updatedBindings,
+                statusBanner = "Dispatched ${binding.channel.label} packet: ${binding.label}"
+            )
+        }
+        viewModelScope.launch {
+            repository.recordMessages(listOf(msg))
+        }
+    }
+
+    fun toggleAiAutonomy(enabled: Boolean) {
+        if (enabled && _uiState.value.safety.killSwitchActive) {
+            _uiState.update { it.copy(statusBanner = "Release Kill-Switch before enabling AI Autonomy.") }
+            return
+        }
+        aiAutonomyJob?.cancel()
+        aiAutonomyJob = null
+        _uiState.update {
+            it.copy(
+                aiAutonomyEnabled = enabled,
+                statusBanner = if (enabled) {
+                    "Autonomous Gemini AI Logic loop ACTIVE — streaming adaptive agent plans."
+                } else {
+                    "Autonomous Gemini AI Logic loop paused."
+                }
+            )
+        }
+        if (enabled) {
+            aiAutonomyJob = viewModelScope.launch {
+                while (isActive) {
+                    val state = _uiState.value
+                    if (!state.aiAutonomyEnabled || state.safety.killSwitchActive) break
+                    if (!state.isPaused && !state.isReplaying && state.geminiState !is GeminiCognitionState.Thinking) {
+                        val running = state.liveWorld.agents.filter { it.lifecycle == AgentLifecycleState.RUNNING }
+                        if (running.isNotEmpty()) {
+                            val chosen = running[aiRoundRobinIndex % running.size]
+                            aiRoundRobinIndex++
+                            triggerGeminiThink(
+                                targetAgentId = chosen.agentId,
+                                customDirective = "Autonomous ecosystem cycle: emit adaptive behavior, telemetry log, and peer message aligned with active protocol bindings."
+                            )
+                        }
+                    }
+                    delay(14_000L)
+                }
+            }
+        }
+    }
+
+    private fun defaultProtocolBindings(agents: List<AgentManifest>): List<ProtocolBinding> {
+        val list = mutableListOf<ProtocolBinding>()
+        agents.forEachIndexed { idx, agt ->
+            list += ProtocolBinding(
+                bindingId = "bnd-ai-${agt.agentId}",
+                sourceNodeId = "sys-ai",
+                targetNodeId = agt.agentId,
+                channel = MessageChannel.DIRECT,
+                intent = MessageIntent.GEMINI_PLAN,
+                label = "AI Core → ${agt.codename}",
+                enabled = true,
+                priority = 1
+            )
+            list += ProtocolBinding(
+                bindingId = "bnd-${agt.agentId}-ipc",
+                sourceNodeId = agt.agentId,
+                targetNodeId = "sys-ipc",
+                channel = if (idx % 2 == 0) MessageChannel.BROADCAST else MessageChannel.PROXIMITY,
+                intent = if (idx % 2 == 0) MessageIntent.PROPOSE_BUILD else MessageIntent.HEARTBEAT,
+                label = "${agt.codename} → IPC Bus",
+                enabled = true,
+                priority = 2
+            )
+            if (idx == 0) {
+                list += ProtocolBinding(
+                    bindingId = "bnd-${agt.agentId}-meridian",
+                    sourceNodeId = agt.agentId,
+                    targetNodeId = "sys-meridian",
+                    channel = MessageChannel.COUNCIL,
+                    intent = MessageIntent.NEGOTIATE,
+                    label = "${agt.codename} ↔ Meridian Floor",
+                    enabled = true,
+                    priority = 1
+                )
+            }
+            if (idx == agents.lastIndex) {
+                list += ProtocolBinding(
+                    bindingId = "bnd-${agt.agentId}-ledger",
+                    sourceNodeId = agt.agentId,
+                    targetNodeId = "sys-ledger",
+                    channel = MessageChannel.DIRECT,
+                    intent = MessageIntent.WARN_DECAY,
+                    label = "${agt.codename} → SHA Ledger",
+                    enabled = true,
+                    priority = 2
+                )
+            }
+        }
+        if (agents.size >= 2) {
+            list += ProtocolBinding(
+                bindingId = "bnd-peer-0-1",
+                sourceNodeId = agents[0].agentId,
+                targetNodeId = agents[1].agentId,
+                channel = MessageChannel.COUNCIL,
+                intent = MessageIntent.DELEGATE,
+                label = "${agents[0].codename} → ${agents[1].codename}",
+                enabled = true,
+                priority = 1
+            )
+        }
+        if (agents.size >= 3) {
+            list += ProtocolBinding(
+                bindingId = "bnd-peer-1-2",
+                sourceNodeId = agents[1].agentId,
+                targetNodeId = agents[2].agentId,
+                channel = MessageChannel.PROXIMITY,
+                intent = MessageIntent.NEGOTIATE,
+                label = "${agents[1].codename} → ${agents[2].codename}",
+                enabled = true,
+                priority = 2
+            )
+        }
+        return list
     }
 
     fun updateRuleCoefficient(ruleId: String, coefficient: Float) {
@@ -822,6 +1081,8 @@ class AgentOsViewModel(
                 lastRefusalAlert = null,
                 cognitionTraces = emptyList(),
                 selectedCognitionAgentFilter = null,
+                protocolBindings = defaultProtocolBindings(fresh.agents),
+                aiAutonomyEnabled = false,
                 statusBanner = "World & claims ledger reset to Genesis state."
             )
         }
@@ -840,7 +1101,7 @@ class AgentOsViewModel(
         }
     }
 
-    fun triggerGeminiThink(targetAgentId: String?) {
+    fun triggerGeminiThink(targetAgentId: String?, customDirective: String? = null) {
         val current = _uiState.value
         if (current.safety.killSwitchActive) {
             _uiState.update { it.copy(statusBanner = "Kill-Switch active — Gemini inference blocked.") }
@@ -885,6 +1146,8 @@ class AgentOsViewModel(
             val result = geminiService.planNextAction(
                 agent = activeAgent,
                 world = current.liveWorld,
+                bindings = current.protocolBindings,
+                customDirective = customDirective,
                 onProgress = { progress ->
                     _uiState.update { state ->
                         val updatedTraces = state.cognitionTraces.map { t ->
@@ -947,9 +1210,14 @@ class AgentOsViewModel(
                                 )
                             } else t
                         }
+                        val updatedBindings = state.protocolBindings.map { b ->
+                            val matchesAgent = b.enabled && (b.sourceNodeId == activeAgent.agentId || b.targetNodeId == activeAgent.agentId)
+                            if (matchesAgent) b.copy(packetsSent = b.packetsSent + 1) else b
+                        }
                         state.copy(
                             liveWorld = applied.state,
                             safety = applied.safety,
+                            protocolBindings = updatedBindings,
                             geminiState = GeminiCognitionState.LastSuccess(
                                 agentCodename = activeAgent.codename,
                                 summary = "${decision.action}: ${decision.taskLabel}",
@@ -966,6 +1234,12 @@ class AgentOsViewModel(
                 onFailure = { err ->
                     val elapsedMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
                     val message = err.localizedMessage ?: "Gemini AI Logic request failed. Verify network or App Check."
+                    val nonTransient = Regex("\\b(?:400|401|403)\\b").containsMatchIn(message) ||
+                        message.contains("app check", ignoreCase = true)
+                    if (nonTransient) {
+                        aiAutonomyJob?.cancel()
+                        aiAutonomyJob = null
+                    }
                     _uiState.update { state ->
                         val updatedTraces = state.cognitionTraces.map { t ->
                             if (t.traceId == traceId) {
@@ -978,8 +1252,10 @@ class AgentOsViewModel(
                             } else t
                         }
                         state.copy(
+                            aiAutonomyEnabled = if (nonTransient) false else state.aiAutonomyEnabled,
                             geminiState = GeminiCognitionState.Error(message),
-                            cognitionTraces = updatedTraces
+                            cognitionTraces = updatedTraces,
+                            statusBanner = if (nonTransient) "AI Autonomy paused: $message" else state.statusBanner
                         )
                     }
                 }
@@ -1189,6 +1465,8 @@ class AgentOsViewModel(
         cloudSyncJobs.clear()
         simulationJob?.cancel()
         geminiJob?.cancel()
+        aiAutonomyJob?.cancel()
+        aiAutonomyJob = null
         chronicleJob?.cancel()
     }
 

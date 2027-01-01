@@ -3,6 +3,7 @@ package com.example.ai
 import android.util.Log
 import com.example.model.AgentManifest
 import com.example.model.GeminiAgentDecision
+import com.example.model.ProtocolBinding
 import com.example.model.WorldState
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -124,9 +125,11 @@ class GeminiCognitionService {
     suspend fun planNextAction(
         agent: AgentManifest,
         world: WorldState,
+        bindings: List<ProtocolBinding> = emptyList(),
+        customDirective: String? = null,
         onProgress: ((StreamProgress) -> Unit)? = null
     ): Result<GeminiAgentDecision> {
-        val prompt = buildContextPrompt(agent, world)
+        val prompt = buildContextPrompt(agent, world, bindings, customDirective)
         val startedNs = System.nanoTime()
         return try {
             onProgress?.invoke(
@@ -296,15 +299,35 @@ class GeminiCognitionService {
         return false
     }
 
-    private fun buildContextPrompt(agent: AgentManifest, world: WorldState): String {
+    private fun buildContextPrompt(
+        agent: AgentManifest,
+        world: WorldState,
+        bindings: List<ProtocolBinding>,
+        customDirective: String?
+    ): String {
         val recentMsgs = world.recentMessages.take(4).joinToString("\n") {
             "- ${it.senderCodename} [${it.intent.name}]: ${it.payload}"
         }
         val structuresSummary = world.structures.joinToString(", ") {
             "${it.type.name}@(${it.gx},${it.gz},int=${it.integrity.toInt()}%)"
         }
+        val relevantBindings = bindings.filter {
+            it.enabled && (it.sourceNodeId == agent.agentId || it.targetNodeId == agent.agentId)
+        }
+        val bindingsSummary = if (relevantBindings.isEmpty()) {
+            "None explicitly bound (use default PROXIMITY/COUNCIL routing)."
+        } else {
+            relevantBindings.joinToString("\n") { b ->
+                val dir = if (b.sourceNodeId == agent.agentId) "OUT→${b.targetNodeId}" else "IN←${b.sourceNodeId}"
+                "- [$dir] ch=${b.channel.name} intent=${b.intent.name} prio=${b.priority} (${b.label})"
+            }
+        }
+        val directiveBlock = if (!customDirective.isNullOrBlank()) {
+            "\nOperator Topology Directive: $customDirective"
+        } else ""
+
         return """
-            Agent: ${agent.codename} (${agent.role.name})
+            Agent: ${agent.codename} (${agent.role.name}) | ID: ${agent.agentId}
             Position: (${"%.1f".format(agent.position.x)}, ${"%.1f".format(agent.position.z)})
             Energy: ${agent.energy.toInt()}% | Capabilities: ${agent.capabilities.joinToString { it.scope }}
             Current Memory: ${agent.workingMemory}
@@ -313,9 +336,11 @@ class GeminiCognitionService {
             Health: ${world.metrics.healthIndex.toInt()}% | SolarEnergy: ${world.metrics.solarEnergy.toInt()}%
             Biomass: ${world.metrics.biomass.toInt()}% | ClimateStability: ${world.metrics.climateStability.toInt()}% | Entropy: ${world.metrics.entropy.toInt()}%
             Structures (${world.structures.size}): $structuresSummary
+            Active Architecture Protocol Bindings:
+            $bindingsSummary
             Recent IPC:
-            $recentMsgs
-            Choose one strategic action that strengthens collaboration and ecological balance.
+            $recentMsgs$directiveBlock
+            Choose one strategic action that respects your active protocol bindings, strengthens peer collaboration, and maintains ecological balance.
         """.trimIndent()
     }
 
